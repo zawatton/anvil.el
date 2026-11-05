@@ -62,6 +62,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'anvil-server)
+(require 'anvil-worklog)
 
 ;; Phase 2b-ii: the LLM verdict path calls
 ;; `anvil-orchestrator-submit-and-collect' only when the caller
@@ -1208,21 +1209,6 @@ wall-of-text draft does not produce a query SQLite refuses."
     (when slice
       (mapconcat (lambda (tok) (format "\"%s\"" tok)) slice " OR "))))
 
-(defun anvil-memory--fts-query (query)
-  "Quote each whitespace-separated term in QUERY for FTS5.
-Pass through queries with quotes, uppercase operators, or prefix stars."
-  (let ((case-fold-search nil)
-        (terms (split-string query nil t)))
-    (if (or (string-match-p "\"" query)
-            (string-match-p
-             "\\(?:\\`\\|[^[:alnum:]_]\\)\\(?:AND\\|OR\\|NOT\\|NEAR\\)\\(?:[^[:alnum:]_]\\|\\'\\)"
-             query)
-            (cl-some (lambda (term) (string-suffix-p "*" term)) terms))
-        query
-      (mapconcat (lambda (term)
-                   (concat "\"" (replace-regexp-in-string "\"" "\"\"" term) "\""))
-                 terms " "))))
-
 ;;;###autoload
 (cl-defun anvil-memory-search (query &key type limit)
   "Full-text search the FTS body index for QUERY.
@@ -1231,8 +1217,8 @@ Pass through queries with quotes, uppercase operators, or prefix stars."
 Returns a list of plists (:file :type :snippet :rank) ordered by
 FTS5 rank (best first).  Empty / whitespace-only QUERY returns nil.
 Plain terms are quoted and combined with implicit AND."
-  (setq query (and (stringp query) (anvil-memory--fts-query query)))
-  (when (and query (not (string-empty-p query)))
+  (when (and query (stringp query)
+             (not (string-empty-p (string-trim query))))
     (let* ((db (anvil-memory--db))
            (limit (or limit 20))
            (sql (if type
@@ -1253,9 +1239,10 @@ Plain terms are quoted and combined with implicit AND."
                     WHERE memory_body_fts MATCH ?1
                  ORDER BY rank
                     LIMIT ?2"))
+           (fts-query (anvil-worklog-fts5-quote-query query))
            (params (if type
-                       (list query (symbol-name type) limit)
-                     (list query limit)))
+                       (list fts-query (symbol-name type) limit)
+                     (list fts-query limit)))
            (rows (ignore-errors (sqlite-select db sql params))))
       (mapcar (lambda (r)
                 (list :file (nth 0 r)
