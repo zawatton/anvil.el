@@ -1,0 +1,30 @@
+#+TITLE: web-reddit-thread OAuth + RSS fallback
+#+NOTE: 2026-11-13 S2.2 (live OAuth) removed: user chose RSS as the route, no OAuth registration.
+
+* S1 Offline behaviour (mocked HTTP)
+
+** S1.1 Existing and new anvil-web ERT tests all pass
+#+TIMEOUT: 180
+cmd: (ulimit -v 8388608; emacs --batch -Q -L . -L tests -l tests/anvil-web-test.el -f ert-run-tests-batch-and-exit)
+
+** S1.2 OAuth path is tested (token request + oauth.reddit.com fetch)
+cmd: grep -q 'ert-deftest anvil-web-test-reddit-oauth' tests/anvil-web-test.el
+
+** S1.3 RSS parsing and 429 retry are tested
+cmd: grep -q 'ert-deftest anvil-web-test-reddit-rss' tests/anvil-web-test.el && grep -q 'ert-deftest anvil-web-test-reddit-429' tests/anvil-web-test.el
+
+** S1.4 Fallback order oauth -> json -> rss -> paste-guidance error is tested
+cmd: grep -q 'ert-deftest anvil-web-test-reddit-fallback' tests/anvil-web-test.el
+
+** S1.5 anvil-web.el byte-compiles without warnings
+#+TIMEOUT: 120
+cmd: (ulimit -v 8388608; emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile anvil-web.el) && rm -f anvil-web.elc
+
+** S1.6 Route order (rss before json) and success cache are tested
+cmd: grep -q 'ert-deftest anvil-web-test-reddit-routes' tests/anvil-web-test.el && grep -q 'ert-deftest anvil-web-test-reddit-cache' tests/anvil-web-test.el
+
+* S2 Live end-to-end
+
+** S2.1 Live fetch without credentials returns the thread title via RSS
+#+TIMEOUT: 120
+cmd: (ulimit -v 8388608; emacs --batch -Q -L . --eval '(progn (require (quote anvil-web)) (let ((anvil-web-reddit-credentials-file "/nonexistent")) (let ((r (anvil-web-reddit-thread "https://www.reddit.com/r/lisp/comments/1xq6dsz/"))) (unless (and (stringp (plist-get r :title)) (eq (plist-get r :source) (quote rss))) (kill-emacs 1)))))')

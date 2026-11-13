@@ -36,6 +36,13 @@
 (require 'anvil-server)
 (require 'cl-lib)
 (require 'json)
+(require 'xml)
+(require 'subr-x)
+(require 'seq)
+
+(declare-function libxml-parse-xml-region "xml.c"
+                  (&optional start end base-url discard-comments))
+(declare-function libxml-available-p "xml.c" ())
 
 (defgroup anvil-web nil
   "Normalised wrappers around a few public web endpoints."
@@ -58,6 +65,49 @@ Callers can override with the :user-agent argument."
 
 (defcustom anvil-web-reddit-default-top-n 10
   "Default number of top-level comments returned by `anvil-web-reddit-thread'."
+  :type 'integer
+  :group 'anvil-web)
+
+;; Reddit routes: OAuth (when credentials exist) -> legacy .json -> RSS.
+
+(defcustom anvil-web-reddit-credentials-file
+  (expand-file-name "anvil/reddit-oauth.json"
+                    (or (getenv "XDG_CONFIG_HOME") "~/.config"))
+  "JSON file with Reddit \"script\" app credentials, kept outside the repo.
+Keys: `client_id', `client_secret' and optionally `username' (used only
+in the User-Agent).  A missing or unreadable file silently skips the
+OAuth route of `anvil-web-reddit-thread'."
+  :type 'file
+  :group 'anvil-web)
+
+(defcustom anvil-web-reddit-user-agent nil
+  "User-Agent for Reddit API / RSS requests, or nil to build one.
+The built value is \"emacs:anvil-web:1.0 (by /u/<username>)\" when the
+credentials file names a username, else \"emacs:anvil-web:1.0\"."
+  :type '(choice (const :tag "Build automatically" nil) string)
+  :group 'anvil-web)
+
+(defcustom anvil-web-reddit-routes '(oauth rss json)
+  "Routes `anvil-web-reddit-thread' tries, in order.
+Symbols: `oauth' (skipped silently without a credentials file), `rss'
+and `json' (the legacy endpoint, currently blocked from many hosts).
+Unknown symbols are ignored."
+  :type '(repeat (choice (const oauth) (const rss) (const json)))
+  :group 'anvil-web)
+
+(defcustom anvil-web-reddit-cache-ttl-sec 600
+  "Seconds a successful `anvil-web-reddit-thread' result is reused.
+0 disables the in-memory cache.  Failures are never cached."
+  :type 'integer
+  :group 'anvil-web)
+
+(defcustom anvil-web-reddit-rss-max-wait-sec 30
+  "Upper bound (seconds) on one `Retry-After' wait in the RSS fallback."
+  :type 'integer
+  :group 'anvil-web)
+
+(defcustom anvil-web-reddit-rss-retries 3
+  "Maximum number of HTTP 429 retries in the RSS fallback."
   :type 'integer
   :group 'anvil-web)
 
@@ -214,7 +264,13 @@ fetch.  If URL is already canonical (or any other reddit URL with a
     (user-error "anvil-web-reddit: url must be a string, got %S" url))
   (let* ((base url))
     (when (string-match "\\b\\(reddit\\.com\\)/r/[^/]+/s/" url)
-      (setq base (anvil-web--resolve-redirect url)))
+      (setq base
+            (condition-case err
+                (anvil-web--resolve-redirect url)
+              (error
+               (anvil-web--reddit-guidance
+                (list (format "share-link redirect: %s"
+                              (error-message-string err))))))))
     (let* ((no-query (replace-regexp-in-string "[?#].*\\'" "" base)))
       (unless (string-match-p "/comments/[^/]+/" no-query)
         (user-error
@@ -241,11 +297,329 @@ are skipped.  Scores appear as reported by the API (may be fuzzed)."
         (seq-take out top-n)
       out)))
 
+(defvar anvil-web--reddit-cache nil
+  "Alist ((ID . TOP-N) . (FETCHED-AT . RESULT-PLIST)) of recent successes.")
+
+(defun anvil-web--reddit-now ()
+  "Current time in seconds (a seam for tests)."
+  (float-time))
+
+(defvar anvil-web--reddit-token nil
+  "In-memory OAuth token cache: (TOKEN . EXPIRY-FLOAT-TIME) or nil.
+Never logged and never returned to callers.")
+
+(defun anvil-web--reddit-guidance (details)
+  "Signal the final user-error listing DETAILS (list of \"step: reason\")."
+  (user-error
+   "anvil-web-reddit: %s.  Reddit blocked all routes; register OAuth credentials in %s or paste the post text."
+   (mapconcat #'identity details "; ")
+   anvil-web-reddit-credentials-file))
+
+(defun anvil-web--reddit-request (method url headers &optional body)
+  "Issue one METHOD request to URL and return (:status :headers :body).
+Single attempt through the `anvil-http' transport primitive, so the
+status code and `Retry-After' header stay visible (the high-level
+`anvil-http-get' signals on every non-2xx status and drops headers)."
+  (anvil-http--check-url url)
+  (let ((resp (anvil-http--request method url headers
+                                   anvil-web-default-timeout-sec body)))
+    (list :status (plist-get resp :status)
+          :headers (plist-get resp :headers)
+          ;; The url.el buffer is unibyte, so :body is raw UTF-8 bytes.
+          ;; Decode once here; otherwise the XML / HTML text steps would
+          ;; treat each byte as a separate character.
+          :body (let ((b (plist-get resp :body)))
+                  (if (and (stringp b) (not (multibyte-string-p b)))
+                      (decode-coding-string b 'utf-8)
+                    b)))))
+
+(defun anvil-web--reddit-ok-p (resp)
+  "Non-nil when RESP carries a 2xx status."
+  (let ((s (plist-get resp :status)))
+    (and (integerp s) (>= s 200) (< s 300))))
+
+(defun anvil-web--reddit-parse-json (body what)
+  "Parse BODY as JSON (plists + vectors); user-error mentioning WHAT on failure."
+  (unless (and (stringp body) (not (string-empty-p body)))
+    (user-error "empty body from %s" what))
+  (condition-case err
+      (json-parse-string body :object-type 'plist
+                         :null-object nil :false-object nil)
+    (error (user-error "JSON parse failed for %s: %s"
+                       what (error-message-string err)))))
+
+;;;; reddit: credentials + OAuth
+
+(defun anvil-web--reddit-credentials ()
+  "Return (:client-id :client-secret :username) or nil.
+A missing, unreadable or incomplete credentials file yields nil: the
+OAuth step is then skipped silently."
+  (condition-case nil
+      (let ((file anvil-web-reddit-credentials-file))
+        (when (and (stringp file) (file-readable-p file))
+          (let* ((json (with-temp-buffer
+                         (insert-file-contents file)
+                         (json-parse-string (buffer-string)
+                                            :object-type 'plist
+                                            :null-object nil
+                                            :false-object nil)))
+                 (id (plist-get json :client_id))
+                 (secret (plist-get json :client_secret))
+                 (user (plist-get json :username)))
+            (when (and (stringp id) (not (string-empty-p id))
+                       (stringp secret) (not (string-empty-p secret)))
+              (list :client-id id :client-secret secret
+                    :username (and (stringp user)
+                                   (not (string-empty-p user))
+                                   user))))))
+    (error nil)))
+
+(defun anvil-web--reddit-user-agent (creds)
+  "Return the Reddit-API User-Agent for CREDS (plist or nil)."
+  (or anvil-web-reddit-user-agent
+      (let ((user (plist-get creds :username)))
+        (if user
+            (format "emacs:anvil-web:1.0 (by /u/%s)" user)
+          "emacs:anvil-web:1.0"))))
+
+(defun anvil-web--reddit-oauth-token (creds)
+  "Return a cached or freshly fetched app-only access token for CREDS.
+Signals `user-error' (without secrets) when the token request fails."
+  (if (and anvil-web--reddit-token
+           (< (float-time) (cdr anvil-web--reddit-token)))
+      (car anvil-web--reddit-token)
+    (setq anvil-web--reddit-token nil)
+    (let* ((basic (base64-encode-string
+                   (encode-coding-string
+                    (format "%s:%s" (plist-get creds :client-id)
+                            (plist-get creds :client-secret))
+                    'utf-8)
+                   t))
+           (resp (anvil-web--reddit-request
+                  "POST" "https://www.reddit.com/api/v1/access_token"
+                  (list (cons "Authorization" (concat "Basic " basic))
+                        (cons "Content-Type"
+                              "application/x-www-form-urlencoded")
+                        (cons "Accept" "application/json")
+                        (cons "User-Agent"
+                              (anvil-web--reddit-user-agent creds)))
+                  "grant_type=client_credentials")))
+      (unless (anvil-web--reddit-ok-p resp)
+        (user-error "token request: HTTP %s" (plist-get resp :status)))
+      (let* ((json (anvil-web--reddit-parse-json (plist-get resp :body)
+                                                 "token response"))
+             (token (plist-get json :access_token))
+             (ttl (plist-get json :expires_in)))
+        (unless (and (stringp token) (not (string-empty-p token)))
+          (user-error "token request: no access_token in response"))
+        (setq anvil-web--reddit-token
+              (cons token (+ (float-time)
+                             (max 0 (- (if (numberp ttl) ttl 3600) 60)))))
+        token))))
+
+(defun anvil-web--reddit-oauth-fetch (id n creds)
+  "Fetch thread ID (N comments) from the OAuth API; return the parsed JSON.
+On HTTP 401 the cached token is dropped and the request retried once."
+  (let ((url (format "https://oauth.reddit.com/comments/%s?limit=%d&raw_json=1&depth=1"
+                     id n))
+        (attempt 0)
+        resp)
+    (while (progn
+             (setq resp (anvil-web--reddit-request
+                         "GET" url
+                         (list (cons "Authorization"
+                                     (concat "bearer "
+                                             (anvil-web--reddit-oauth-token
+                                              creds)))
+                               (cons "Accept" "application/json")
+                               (cons "User-Agent"
+                                     (anvil-web--reddit-user-agent creds)))))
+             (when (and (eql (plist-get resp :status) 401) (= attempt 0))
+               (setq anvil-web--reddit-token nil
+                     attempt 1)
+               t)))
+    (unless (anvil-web--reddit-ok-p resp)
+      (user-error "HTTP %s from oauth.reddit.com" (plist-get resp :status)))
+    (anvil-web--reddit-parse-json (plist-get resp :body) "oauth.reddit.com")))
+
+;;;; reddit: RSS fallback
+
+(defun anvil-web--reddit-html-to-text (html)
+  "Convert HTML to plain text with a tag strip + entity unescape."
+  (let ((s (or html "")))
+    (setq s (replace-regexp-in-string "<!--\\(?:.\\|\n\\)*?-->" "" s))
+    (setq s (replace-regexp-in-string
+             "<br[^>]*>\\|</\\(?:p\\|div\\|li\\|h[1-6]\\|tr\\|blockquote\\|pre\\)>"
+             "\n" s))
+    (setq s (replace-regexp-in-string "<[^>]*>" "" s))
+    (setq s (replace-regexp-in-string
+             "&\\(#[xX][0-9a-fA-F]+\\|#[0-9]+\\|[a-zA-Z]+\\);"
+             (lambda (m)
+               (save-match-data
+                (let ((e (substring m 1 -1)))
+                 (cond
+                  ((string-match "\\`#[xX]\\([0-9a-fA-F]+\\)\\'" e)
+                   (string (string-to-number (match-string 1 e) 16)))
+                  ((string-match "\\`#\\([0-9]+\\)\\'" e)
+                   (string (string-to-number (match-string 1 e))))
+                  ((equal e "amp") "&")
+                  ((equal e "lt") "<")
+                  ((equal e "gt") ">")
+                  ((equal e "quot") "\"")
+                  ((equal e "apos") "'")
+                  ((equal e "nbsp") " ")
+                  (t m)))))
+             s t t))
+    (setq s (replace-regexp-in-string "[ \t]+\n" "\n" s))
+    (setq s (replace-regexp-in-string "\n\\{3,\\}" "\n\n" s))
+    (string-trim s)))
+
+(defun anvil-web--reddit-xml-children (node tag)
+  "Return children of NODE whose (prefix-stripped) tag symbol is TAG."
+  (cl-remove-if-not
+   (lambda (c)
+     (and (consp c) (symbolp (car c))
+          (eq (intern (replace-regexp-in-string
+                       "\\`.*:" "" (symbol-name (car c))))
+              tag)))
+   (cddr node)))
+
+(defun anvil-web--reddit-xml-text (node)
+  "Concatenate the string children of NODE."
+  (mapconcat (lambda (c) (if (stringp c) c "")) (cddr node) ""))
+
+(defun anvil-web--reddit-atom-parse (xml)
+  "Parse Atom XML string; return the root element or nil."
+  (with-temp-buffer
+    (insert xml)
+    (let ((root (if (libxml-available-p)
+                    (libxml-parse-xml-region (point-min) (point-max))
+                  (car (xml-parse-region (point-min) (point-max))))))
+      (and (consp root) root))))
+
+(defun anvil-web--reddit-entry-author (entry)
+  "Return ENTRY's author name without the `/u/' prefix, or nil."
+  (let* ((a (car (anvil-web--reddit-xml-children entry 'author)))
+         (nm (and a (car (anvil-web--reddit-xml-children a 'name))))
+         (s (and nm (string-trim (anvil-web--reddit-xml-text nm)))))
+    (and s (not (string-empty-p s))
+         (replace-regexp-in-string "\\`/?u/" "" s))))
+
+(defun anvil-web--reddit-rss-normalise (xml sub canonical n)
+  "Normalise Atom XML into the thread plist (SUB, CANONICAL, top-N)."
+  (let* ((root (anvil-web--reddit-atom-parse xml))
+         (entries (and root (anvil-web--reddit-xml-children root 'entry))))
+    (unless entries
+      (user-error "no <entry> in RSS response"))
+    (let* ((post (car entries))
+           (title-n (car (anvil-web--reddit-xml-children post 'title)))
+           (content-n (car (anvil-web--reddit-xml-children post 'content)))
+           (html (and content-n (anvil-web--reddit-xml-text content-n)))
+           (ext-url
+            (when html
+              (let ((pos 0) found)
+                (while (and (not found)
+                            (string-match "href=\"\\([^\"]+\\)\"" html pos))
+                  (let ((h (replace-regexp-in-string
+                            "&amp;" "&" (match-string 1 html))))
+                    (setq pos (match-end 0))
+                    (unless (string-match-p
+                             "\\`https?://[^/]*\\(?:reddit\\.com\\|redd\\.it\\)\\(?:/\\|\\'\\)"
+                             h)
+                      (when (string-match-p "\\`https?://" h)
+                        (setq found h)))))
+                found)))
+           (selftext (string-trim
+                      (replace-regexp-in-string
+                       "\\(?:^\\|[ \t\n]\\)submitted by\\(?:.\\|\n\\)*\\'" ""
+                       (anvil-web--reddit-html-to-text html))))
+           (comments
+            (let (out)
+              (dolist (e (cdr entries))
+                (let* ((c (car (anvil-web--reddit-xml-children e 'content)))
+                       (body (and c (anvil-web--reddit-html-to-text
+                                     (anvil-web--reddit-xml-text c)))))
+                  (when (and body (not (string-empty-p body)))
+                    (push (list :author (anvil-web--reddit-entry-author e)
+                                :score nil :body body :created-utc nil)
+                          out))))
+              (setq out (nreverse out))
+              (if (and (integerp n) (>= n 0)) (seq-take out n) out))))
+      (list :title (and title-n
+                        (string-trim (anvil-web--reddit-xml-text title-n)))
+            :author (anvil-web--reddit-entry-author post)
+            :subreddit sub
+            :selftext selftext
+            :url ext-url
+            :permalink (and (string-match "https?://[^/]+\\(/.*\\)" canonical)
+                            (match-string 1 canonical))
+            :score nil :created-utc nil :num-comments nil
+            :comments comments))))
+
+(defun anvil-web--reddit-rss-fetch (sub id n)
+  "Fetch the Atom feed for thread ID (in SUB, may be nil); return its body.
+Honours `Retry-After' on HTTP 429, capped by
+`anvil-web-reddit-rss-max-wait-sec', at most
+`anvil-web-reddit-rss-retries' retries."
+  (let ((url (format "https://www.reddit.com/%scomments/%s/.rss?limit=%d"
+                     (if sub (format "r/%s/" sub) "") id n))
+        (attempt 0)
+        body)
+    (while (null body)
+      (let* ((resp (anvil-web--reddit-request
+                    "GET" url
+                    (list (cons "Accept" "application/atom+xml")
+                          (cons "User-Agent"
+                                (anvil-web--reddit-user-agent nil)))))
+             (status (plist-get resp :status)))
+        (cond
+         ((anvil-web--reddit-ok-p resp)
+          (setq body (or (plist-get resp :body) "")))
+         ((and (eql status 429) (< attempt anvil-web-reddit-rss-retries))
+          (let* ((ra (plist-get (plist-get resp :headers) :retry-after))
+                 (secs (if (and (stringp ra)
+                                (string-match-p "\\`[0-9]+\\'" ra))
+                           (string-to-number ra)
+                         (* 5 (expt 2 attempt)))))
+            (sleep-for (min secs anvil-web-reddit-rss-max-wait-sec))
+            (setq attempt (1+ attempt))))
+         (t (user-error "HTTP %s from RSS" status)))))
+    body))
+
+;;;; reddit: thread normalisation
+
+(defun anvil-web--reddit-listing-normalise (arr n what)
+  "Normalise the legacy / OAuth two-listing JSON ARR (top-N comments).
+WHAT names the source for error messages."
+  (unless (and (vectorp arr) (>= (length arr) 2))
+    (user-error "unexpected response shape for %s" what))
+  (let* ((post-children (plist-get (plist-get (aref arr 0) :data) :children))
+         (com-children (plist-get (plist-get (aref arr 1) :data) :children)))
+    (unless (and (vectorp post-children) (> (length post-children) 0))
+      (user-error "no post found in %s" what))
+    (let ((post-data (plist-get (aref post-children 0) :data)))
+      (list
+       :title (plist-get post-data :title)
+       :author (plist-get post-data :author)
+       :subreddit (plist-get post-data :subreddit)
+       :selftext (plist-get post-data :selftext)
+       :url (plist-get post-data :url)
+       :permalink (plist-get post-data :permalink)
+       :score (plist-get post-data :score)
+       :created-utc (plist-get post-data :created_utc)
+       :num-comments (plist-get post-data :num_comments)
+       :comments (anvil-web--reddit-normalise-comments com-children n)))))
+
 (defun anvil-web-reddit-thread (url &optional top_n)
   "Fetch a Reddit thread (OP + top comments) and return a normalised plist.
 URL may be either a canonical `/r/<sub>/comments/<id>/...' permalink
 or a `/r/<sub>/s/<hash>' share-link (the latter is resolved via one
 extra redirect fetch).
+
+Routes follow `anvil-web-reddit-routes' (default: the OAuth API when
+`anvil-web-reddit-credentials-file' exists, then the public RSS feed,
+then the legacy `.json' endpoint).  Successes are cached in memory for
+`anvil-web-reddit-cache-ttl-sec' seconds.
 
 MCP Parameters:
   url   - Reddit thread URL (canonical or `/s/<hash>' share link).
@@ -254,10 +628,12 @@ MCP Parameters:
 
 Returns a plist:
   :title :author :subreddit :selftext :url :permalink :score
-  :created-utc :num-comments :comments
+  :created-utc :num-comments :comments :source
 
 where :comments is a list of (:author :score :body :created-utc)
-plists for up to top_n entries."
+plists for up to top_n entries and :source is the symbol `oauth',
+`json' or `rss' naming the route that succeeded.  RSS results have
+nil :score / :created-utc / :num-comments."
   (anvil-server-with-error-handling
    (let* ((n (cond ((null top_n) anvil-web-reddit-default-top-n)
                    ((integerp top_n) top_n)
@@ -267,28 +643,58 @@ plists for up to top_n entries."
                    (t anvil-web-reddit-default-top-n)))
           (canonical (anvil-web--reddit-canonicalize url))
           (json-url (concat (string-trim-right canonical "/") ".json"))
-          (arr (anvil-web--http-json json-url)))
-     (unless (and (vectorp arr) (>= (length arr) 2))
-       (user-error "anvil-web-reddit: unexpected response shape for %s"
-                   json-url))
-     (let* ((post-listing (aref arr 0))
-            (com-listing (aref arr 1))
-            (post-children (plist-get (plist-get post-listing :data) :children))
-            (com-children (plist-get (plist-get com-listing :data) :children)))
-       (unless (and (vectorp post-children) (> (length post-children) 0))
-         (user-error "anvil-web-reddit: no post found in %s" json-url))
-       (let ((post-data (plist-get (aref post-children 0) :data)))
-         (list
-          :title (plist-get post-data :title)
-          :author (plist-get post-data :author)
-          :subreddit (plist-get post-data :subreddit)
-          :selftext (plist-get post-data :selftext)
-          :url (plist-get post-data :url)
-          :permalink (plist-get post-data :permalink)
-          :score (plist-get post-data :score)
-          :created-utc (plist-get post-data :created_utc)
-          :num-comments (plist-get post-data :num_comments)
-          :comments (anvil-web--reddit-normalise-comments com-children n)))))))
+          (id (and (string-match "/comments/\\([^/]+\\)" canonical)
+                   (match-string 1 canonical)))
+          (sub (and (string-match "/r/\\([^/]+\\)/comments/" canonical)
+                    (match-string 1 canonical)))
+          (key (cons id n))
+          (hit (and (> anvil-web-reddit-cache-ttl-sec 0)
+                    (cdr (assoc key anvil-web--reddit-cache))))
+          (creds (anvil-web--reddit-credentials))
+          (failures nil)
+          (result nil))
+     (if (and hit (< (- (anvil-web--reddit-now) (car hit))
+                     anvil-web-reddit-cache-ttl-sec))
+         (cdr hit)
+       (cl-flet ((attempt-step (step fn)
+                   (unless result
+                     (condition-case err
+                         (setq result (plist-put (funcall fn) :source step))
+                       (error
+                        (push (format "%s: %s" step
+                                      (error-message-string err))
+                              failures))))))
+         (dolist (route anvil-web-reddit-routes)
+           (pcase route
+             ('oauth
+              (when creds
+                (attempt-step 'oauth
+                              (lambda ()
+                                (anvil-web--reddit-listing-normalise
+                                 (anvil-web--reddit-oauth-fetch id n creds)
+                                 n "oauth.reddit.com")))))
+             ('json
+              (attempt-step 'json
+                            (lambda ()
+                              (anvil-web--reddit-listing-normalise
+                               (anvil-web--http-json json-url) n json-url))))
+             ('rss
+              (attempt-step 'rss
+                            (lambda ()
+                              (anvil-web--reddit-rss-normalise
+                               (anvil-web--reddit-rss-fetch sub id n)
+                               sub canonical n)))))))
+       (if result
+           (progn
+             (when (> anvil-web-reddit-cache-ttl-sec 0)
+               (setq anvil-web--reddit-cache
+                     (cons (cons key (cons (anvil-web--reddit-now) result))
+                           (assoc-delete-all key anvil-web--reddit-cache))))
+             result)
+         (anvil-web--reddit-guidance
+          (append (when (and (memq 'oauth anvil-web-reddit-routes) (not creds))
+                    '("oauth: no credentials"))
+                  (nreverse failures))))))))
 
 ;;;; --- module lifecycle --------------------------------------------------
 

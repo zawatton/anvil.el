@@ -33,6 +33,9 @@
         :body (or body "")
         :final-url (or final-url "https://example.com/")))
 
+(defvar anvil-web-test--creds-file nil
+  "When non-nil, the stub macro keeps this as the credentials file.")
+
 (defmacro anvil-web-test--with-stub (responses &rest body)
   "Run BODY with `anvil-http--request' returning successive RESPONSES.
 Binds `anvil-http-respect-robots-txt' to nil so anvil-web tests
@@ -45,6 +48,13 @@ pre-check is tested separately in anvil-http-test."
          (anvil-state-db-path (make-temp-file "anvil-web-st-" nil ".db"))
          (anvil-state--db nil)
          (anvil-http-respect-robots-txt nil)
+         (anvil-web-reddit-credentials-file
+          (or anvil-web-test--creds-file "/nonexistent/anvil-reddit.json"))
+         (anvil-web--reddit-token nil)
+         (anvil-web--reddit-cache nil)
+         ;; Legacy order keeps the older tests' queued responses valid;
+         ;; the routes tests bind the real default explicitly.
+         (anvil-web-reddit-routes '(oauth json rss))
          (anvil-http--metrics
           (list :requests 0 :cache-fresh 0 :cache-revalidated 0
                 :network-200 0 :errors 0 :log nil)))
@@ -383,6 +393,299 @@ if nil a small default list is used."
      (anvil-web-reddit-thread
       "https://www.reddit.com/r/emacs/comments/abc/x/")
      :type 'user-error)))
+
+;;;; --- reddit: OAuth / RSS / fallback -----------------------------------
+
+(defconst anvil-web-test--reddit-url
+  "https://www.reddit.com/r/emacs/comments/abc/x/")
+
+(defmacro anvil-web-test--with-creds (&rest body)
+  "Run BODY with a temporary Reddit credentials file in place."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "anvil-web-creds-" t))
+          (anvil-web-test--creds-file
+           (expand-file-name "reddit-oauth.json" dir))
+          (anvil-web-reddit-credentials-file anvil-web-test--creds-file))
+     (unwind-protect
+         (progn
+           (with-temp-file anvil-web-reddit-credentials-file
+             (insert "{\"client_id\":\"cid\",\"client_secret\":\"sec\","
+                     "\"username\":\"tester\"}"))
+           ,@body)
+       (delete-directory dir t))))
+
+(defun anvil-web-test--token-response (&optional token)
+  (anvil-web-test--response
+   200 nil (anvil-web-test--json
+            (list :access_token (or token "tok") :expires_in 3600))))
+
+(defun anvil-web-test--thread-response ()
+  (anvil-web-test--response
+   200 nil (anvil-web-test--json (anvil-web-test--reddit-fixture))))
+
+(defun anvil-web-test--call-header (call name)
+  (cdr (assoc name (plist-get call :headers))))
+
+(ert-deftest anvil-web-test-reddit-oauth-token-and-bearer ()
+  (anvil-web-test--with-creds
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--token-response)
+              (anvil-web-test--thread-response))
+      (let* ((out (anvil-web-reddit-thread anvil-web-test--reddit-url))
+             (calls (reverse anvil-web-test--calls))
+             (post (nth 0 calls))
+             (get (nth 1 calls)))
+        (should (eq 'oauth (plist-get out :source)))
+        (should (equal "Emacs is My Web Browser" (plist-get out :title)))
+        (should (= 2 (length (plist-get out :comments))))
+        (should (equal "alice" (plist-get (car (plist-get out :comments))
+                                          :author)))
+        (should (equal "POST" (plist-get post :method)))
+        (should (equal "https://www.reddit.com/api/v1/access_token"
+                       (plist-get post :url)))
+        (should (equal (concat "Basic " (base64-encode-string "cid:sec" t))
+                       (anvil-web-test--call-header post "Authorization")))
+        (should (equal "grant_type=client_credentials"
+                       (plist-get post :body)))
+        (should (equal "application/x-www-form-urlencoded"
+                       (anvil-web-test--call-header post "Content-Type")))
+        (should (equal "emacs:anvil-web:1.0 (by /u/tester)"
+                       (anvil-web-test--call-header post "User-Agent")))
+        (should (string-prefix-p
+                 "https://oauth.reddit.com/comments/abc?limit=10&raw_json=1&depth=1"
+                 (plist-get get :url)))
+        (should (equal "bearer tok"
+                       (anvil-web-test--call-header get "Authorization")))))))
+
+(ert-deftest anvil-web-test-reddit-oauth-token-cached ()
+  (anvil-web-test--with-creds
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--token-response)
+              (anvil-web-test--thread-response)
+              (anvil-web-test--thread-response))
+      ;; Result cache off, so the second call exercises the token cache.
+      (let ((anvil-web-reddit-cache-ttl-sec 0))
+        (anvil-web-reddit-thread anvil-web-test--reddit-url)
+        (anvil-web-reddit-thread anvil-web-test--reddit-url))
+      (should (= 3 (length anvil-web-test--calls)))
+      (should (= 1 (cl-count "POST" anvil-web-test--calls
+                             :key (lambda (c) (plist-get c :method))
+                             :test #'equal))))))
+
+(ert-deftest anvil-web-test-reddit-oauth-401-retries-with-new-token ()
+  (anvil-web-test--with-creds
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--token-response "old")
+              (anvil-web-test--response 401)
+              (anvil-web-test--token-response "new")
+              (anvil-web-test--thread-response))
+      (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+        (should (eq 'oauth (plist-get out :source)))
+        (should (equal "bearer new"
+                       (anvil-web-test--call-header
+                        (car anvil-web-test--calls) "Authorization")))))))
+
+(ert-deftest anvil-web-test-reddit-oauth-skipped-without-credentials ()
+  (anvil-web-test--with-stub (list (anvil-web-test--thread-response))
+    (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+      (should (eq 'json (plist-get out :source)))
+      (should (= 1 (length anvil-web-test--calls)))
+      (should-not (string-match-p "access_token"
+                                  (plist-get (car anvil-web-test--calls)
+                                             :url))))))
+
+(defconst anvil-web-test--reddit-atom
+  (concat
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+   "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+   "<title>Post title</title>"
+   "<entry><author><name>/u/op</name></author>"
+   "<content type=\"html\">&lt;!-- SC_OFF --&gt;&lt;div class=\"md\"&gt;"
+   "&lt;p&gt;Hello &amp;amp; welcome&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt;"
+   " &amp;#32; submitted by &lt;a href=\"https://www.reddit.com/user/op\"&gt;"
+   "/u/op&lt;/a&gt; &lt;a href=\"https://example.com/a?x=1&amp;amp;y=2\"&gt;"
+   "[link]&lt;/a&gt;</content>"
+   "<title>Post title</title></entry>"
+   "<entry><author><name>/u/alice</name></author>"
+   "<content type=\"html\">&lt;div class=\"md\"&gt;&lt;p&gt;first!&lt;/p&gt;"
+   "&lt;/div&gt;</content><title>/u/alice on Post title</title></entry>"
+   "<entry><author><name>/u/bob</name></author>"
+   "<content type=\"html\">&lt;div class=\"md\"&gt;&lt;p&gt;second.&lt;/p&gt;"
+   "&lt;/div&gt;</content><title>/u/bob on Post title</title></entry>"
+   "</feed>")
+  "Minimal Reddit Atom feed: one post entry and two comment entries.")
+
+(defun anvil-web-test--rss-response ()
+  (anvil-web-test--response 200 nil anvil-web-test--reddit-atom))
+
+(ert-deftest anvil-web-test-reddit-rss-parses-atom ()
+  (anvil-web-test--with-stub
+      (list (anvil-web-test--response 403)
+            (anvil-web-test--rss-response))
+    (let* ((out (anvil-web-reddit-thread anvil-web-test--reddit-url))
+           (comments (plist-get out :comments))
+           (rss-call (car anvil-web-test--calls)))
+      (should (eq 'rss (plist-get out :source)))
+      (should (string-prefix-p
+               "https://www.reddit.com/r/emacs/comments/abc/.rss?limit="
+               (plist-get rss-call :url)))
+      (should (equal "Post title" (plist-get out :title)))
+      (should (equal "op" (plist-get out :author)))
+      (should (equal "emacs" (plist-get out :subreddit)))
+      (should (equal "Hello & welcome" (plist-get out :selftext)))
+      (should (equal "https://example.com/a?x=1&y=2" (plist-get out :url)))
+      (should (= 2 (length comments)))
+      (should (equal "alice" (plist-get (nth 0 comments) :author)))
+      (should (equal "first!" (plist-get (nth 0 comments) :body)))
+      (should (equal "second." (plist-get (nth 1 comments) :body)))
+      (should-not (plist-get (nth 0 comments) :score)))))
+
+(ert-deftest anvil-web-test-reddit-429-retries-then-succeeds ()
+  (let (sleeps)
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--response 403)
+              (anvil-web-test--response 429 '(:retry-after "99"))
+              (anvil-web-test--rss-response))
+      (cl-letf (((symbol-function 'sleep-for)
+                 (lambda (s &rest _) (push s sleeps))))
+        (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+          (should (eq 'rss (plist-get out :source)))
+          ;; Retry-After 99 is capped by the max-wait defcustom (30).
+          (should (equal '(30) sleeps)))))))
+
+(ert-deftest anvil-web-test-reddit-429-gives-up-after-retries ()
+  (let (sleeps)
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--response 403)
+              (anvil-web-test--response 429 '(:retry-after "1"))
+              (anvil-web-test--response 429 '(:retry-after "1"))
+              (anvil-web-test--response 429 '(:retry-after "1"))
+              (anvil-web-test--response 429 '(:retry-after "1")))
+      (cl-letf (((symbol-function 'sleep-for)
+                 (lambda (s &rest _) (push s sleeps))))
+        (let ((err (should-error
+                    (anvil-web-reddit-thread anvil-web-test--reddit-url)
+                    :type 'user-error)))
+          (should (string-match-p "rss: HTTP 429" (cadr err)))
+          (should (= 3 (length sleeps))))))))
+
+(ert-deftest anvil-web-test-reddit-fallback-oauth-and-json-fail-uses-rss ()
+  (anvil-web-test--with-creds
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--response 401)   ; token request
+              (anvil-web-test--response 403)   ; legacy .json
+              (anvil-web-test--rss-response))
+      (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+        (should (eq 'rss (plist-get out :source)))
+        (should (equal "Post title" (plist-get out :title)))))))
+
+(ert-deftest anvil-web-test-reddit-fallback-all-fail-gives-guidance ()
+  (anvil-web-test--with-creds
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--response 401)
+              (anvil-web-test--response 403)
+              (anvil-web-test--response 500))
+      (let ((err (should-error
+                  (anvil-web-reddit-thread anvil-web-test--reddit-url)
+                  :type 'user-error)))
+        (should (string-match-p "oauth:" (cadr err)))
+        (should (string-match-p "json:" (cadr err)))
+        (should (string-match-p "rss:" (cadr err)))
+        (should (string-match-p "paste the post text" (cadr err)))
+        (should-not (string-match-p "\\bsec\\b\\|Basic\\|bearer" (cadr err)))))))
+
+(ert-deftest anvil-web-test-reddit-rss-utf8-body-is-decoded ()
+  "`anvil-http--request' hands back raw (unibyte) UTF-8 bytes; the RSS
+route must decode them instead of inserting them as eight-bit chars."
+  (let* ((text (concat "I" (string #x2019) "ve seen "
+                       (string #x65e5 #x672c #x8a9e)))
+         (atom (concat
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                "<entry><author><name>/u/op</name></author>"
+                "<content type=\"html\">&lt;p&gt;" text "&lt;/p&gt;</content>"
+                "<title>" text "</title></entry>"
+                "<entry><author><name>/u/a</name></author>"
+                "<content type=\"html\">&lt;p&gt;" text "&lt;/p&gt;</content>"
+                "</entry></feed>"))
+         (raw (encode-coding-string atom 'utf-8)))
+    (should-not (multibyte-string-p raw))
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--response 403)
+              (anvil-web-test--response 200 nil raw))
+      (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+        (should (eq 'rss (plist-get out :source)))
+        (should (equal text (plist-get out :selftext)))
+        (should (equal text (plist-get out :title)))
+        (should (equal text (plist-get (car (plist-get out :comments))
+                                       :body)))
+        (should (memq #x2019 (string-to-list (plist-get out :selftext))))))))
+
+(ert-deftest anvil-web-test-reddit-429-backoff-without-retry-after ()
+  (let (sleeps)
+    (anvil-web-test--with-stub
+        (list (anvil-web-test--response 403)
+              (anvil-web-test--response 429)
+              (anvil-web-test--response 429)
+              (anvil-web-test--response 429)
+              (anvil-web-test--rss-response))
+      (cl-letf (((symbol-function 'sleep-for)
+                 (lambda (s &rest _) (push s sleeps))))
+        (anvil-web-reddit-thread anvil-web-test--reddit-url)
+        (should (equal '(5 10 20) (nreverse sleeps)))))))
+
+(ert-deftest anvil-web-test-reddit-routes-default-tries-rss-before-json ()
+  (anvil-web-test--with-stub (list (anvil-web-test--rss-response))
+    (let ((anvil-web-reddit-routes
+           (eval (car (get 'anvil-web-reddit-routes 'standard-value)))))
+      (should (equal '(oauth rss json) anvil-web-reddit-routes))
+      (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+        (should (eq 'rss (plist-get out :source)))
+        (should (= 1 (length anvil-web-test--calls)))
+        (should (string-match-p "\\.rss"
+                                (plist-get (car anvil-web-test--calls)
+                                           :url)))))))
+
+(ert-deftest anvil-web-test-reddit-routes-custom-order-and-unknown ()
+  (anvil-web-test--with-stub (list (anvil-web-test--thread-response))
+    (let* ((anvil-web-reddit-routes '(bogus json rss))
+           (out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+      (should (eq 'json (plist-get out :source)))
+      (should (= 1 (length anvil-web-test--calls))))))
+
+(ert-deftest anvil-web-test-reddit-cache-hit-makes-no-request ()
+  (let ((now 1000.0))
+    (anvil-web-test--with-stub (list (anvil-web-test--rss-response))
+      (cl-letf (((symbol-function 'anvil-web--reddit-now) (lambda () now)))
+        (let* ((anvil-web-reddit-routes '(rss))
+               (first (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+          (setq now 1100.0)
+          (let ((second (anvil-web-reddit-thread anvil-web-test--reddit-url)))
+            (should (= 1 (length anvil-web-test--calls)))
+            (should (equal first second))
+            (should (eq 'rss (plist-get second :source)))))))))
+
+(ert-deftest anvil-web-test-reddit-cache-expired-refetches ()
+  (let ((now 1000.0))
+    (anvil-web-test--with-stub (list (anvil-web-test--rss-response)
+                                     (anvil-web-test--rss-response))
+      (cl-letf (((symbol-function 'anvil-web--reddit-now) (lambda () now)))
+        (let ((anvil-web-reddit-routes '(rss)))
+          (anvil-web-reddit-thread anvil-web-test--reddit-url)
+          (setq now (+ 1000.0 anvil-web-reddit-cache-ttl-sec 1))
+          (anvil-web-reddit-thread anvil-web-test--reddit-url)
+          (should (= 2 (length anvil-web-test--calls))))))))
+
+(ert-deftest anvil-web-test-reddit-cache-ignores-failures-and-other-top-n ()
+  (anvil-web-test--with-stub (list (anvil-web-test--response 500)
+                                   (anvil-web-test--rss-response)
+                                   (anvil-web-test--rss-response))
+    (let ((anvil-web-reddit-routes '(rss)))
+      (should-error (anvil-web-reddit-thread anvil-web-test--reddit-url)
+                    :type 'user-error)
+      (anvil-web-reddit-thread anvil-web-test--reddit-url)
+      (anvil-web-reddit-thread anvil-web-test--reddit-url 1)
+      (should (= 3 (length anvil-web-test--calls))))))
 
 ;;;; --- module lifecycle -------------------------------------------------
 
