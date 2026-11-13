@@ -87,6 +87,13 @@ credentials file names a username, else \"emacs:anvil-web:1.0\"."
   :type '(choice (const :tag "Build automatically" nil) string)
   :group 'anvil-web)
 
+(defcustom anvil-web-reddit-total-budget-sec 25
+  "Wall-clock budget (seconds) for one `anvil-web-reddit-thread' call.
+Kept below the 30s MCP tool timeout.  Per-request timeouts and 429
+waits are clamped to what is left, and routes are skipped once spent."
+  :type 'integer
+  :group 'anvil-web)
+
 (defcustom anvil-web-reddit-routes '(oauth rss json)
   "Routes `anvil-web-reddit-thread' tries, in order.
 Symbols: `oauth' (skipped silently without a credentials file), `rss'
@@ -106,7 +113,7 @@ Unknown symbols are ignored."
   :type 'integer
   :group 'anvil-web)
 
-(defcustom anvil-web-reddit-rss-retries 3
+(defcustom anvil-web-reddit-rss-retries 1
   "Maximum number of HTTP 429 retries in the RSS fallback."
   :type 'integer
   :group 'anvil-web)
@@ -304,6 +311,15 @@ are skipped.  Scores appear as reported by the API (may be fuzzed)."
   "Current time in seconds (a seam for tests)."
   (float-time))
 
+(defvar anvil-web--reddit-deadline nil
+  "Absolute `anvil-web--reddit-now' time at which the current call must end.")
+
+(defun anvil-web--reddit-remaining ()
+  "Seconds left in the current call's budget (large when none is set)."
+  (if anvil-web--reddit-deadline
+      (- anvil-web--reddit-deadline (anvil-web--reddit-now))
+    1.0e9))
+
 (defvar anvil-web--reddit-token nil
   "In-memory OAuth token cache: (TOKEN . EXPIRY-FLOAT-TIME) or nil.
 Never logged and never returned to callers.")
@@ -321,8 +337,13 @@ Single attempt through the `anvil-http' transport primitive, so the
 status code and `Retry-After' header stay visible (the high-level
 `anvil-http-get' signals on every non-2xx status and drops headers)."
   (anvil-http--check-url url)
-  (let ((resp (anvil-http--request method url headers
-                                   anvil-web-default-timeout-sec body)))
+  (let* ((remaining (anvil-web--reddit-remaining))
+         (_ (when (< remaining 1)
+              (user-error "budget exhausted")))
+         (resp (anvil-http--request
+                method url headers
+                (max 1 (min anvil-web-default-timeout-sec (floor remaining)))
+                body)))
     (list :status (plist-get resp :status)
           :headers (plist-get resp :headers)
           ;; The url.el buffer is unibyte, so :body is raw UTF-8 bytes.
@@ -580,8 +601,12 @@ Honours `Retry-After' on HTTP 429, capped by
                  (secs (if (and (stringp ra)
                                 (string-match-p "\\`[0-9]+\\'" ra))
                            (string-to-number ra)
-                         (* 5 (expt 2 attempt)))))
-            (sleep-for (min secs anvil-web-reddit-rss-max-wait-sec))
+                         (* 3 (expt 2 attempt)))))
+            (let ((wait (min secs anvil-web-reddit-rss-max-wait-sec
+                             (- (anvil-web--reddit-remaining) 3))))
+              (when (<= wait 0)
+                (user-error "budget exhausted (HTTP 429)"))
+              (sleep-for wait))
             (setq attempt (1+ attempt))))
          (t (user-error "HTTP %s from RSS" status)))))
     body))
@@ -635,7 +660,9 @@ plists for up to top_n entries and :source is the symbol `oauth',
 `json' or `rss' naming the route that succeeded.  RSS results have
 nil :score / :created-utc / :num-comments."
   (anvil-server-with-error-handling
-   (let* ((n (cond ((null top_n) anvil-web-reddit-default-top-n)
+   (let* ((anvil-web--reddit-deadline
+           (+ (anvil-web--reddit-now) anvil-web-reddit-total-budget-sec))
+          (n (cond ((null top_n) anvil-web-reddit-default-top-n)
                    ((integerp top_n) top_n)
                    ((and (stringp top_n)
                          (string-match-p "\\`[0-9]+\\'" top_n))
@@ -659,7 +686,10 @@ nil :score / :created-utc / :num-comments."
        (cl-flet ((attempt-step (step fn)
                    (unless result
                      (condition-case err
-                         (setq result (plist-put (funcall fn) :source step))
+                         (progn
+                           (when (< (anvil-web--reddit-remaining) 1)
+                             (user-error "budget exhausted"))
+                           (setq result (plist-put (funcall fn) :source step)))
                        (error
                         (push (format "%s: %s" step
                                       (error-message-string err))
@@ -677,7 +707,13 @@ nil :score / :created-utc / :num-comments."
               (attempt-step 'json
                             (lambda ()
                               (anvil-web--reddit-listing-normalise
-                               (anvil-web--http-json json-url) n json-url))))
+                               (let ((anvil-http-retry-max 0))
+                                 (anvil-web--http-json
+                                  json-url
+                                  :timeout-sec
+                                  (max 1 (min anvil-web-default-timeout-sec
+                                              (floor (anvil-web--reddit-remaining))))))
+                               n json-url))))
              ('rss
               (attempt-step 'rss
                             (lambda ()

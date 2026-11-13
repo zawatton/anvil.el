@@ -547,18 +547,19 @@ if nil a small default list is used."
               (anvil-web-test--response 429 '(:retry-after "99"))
               (anvil-web-test--rss-response))
       (cl-letf (((symbol-function 'sleep-for)
-                 (lambda (s &rest _) (push s sleeps))))
+                 (lambda (s &rest _) (push s sleeps)))
+                ((symbol-function 'anvil-web--reddit-now)
+                 (lambda () 1000.0)))
         (let ((out (anvil-web-reddit-thread anvil-web-test--reddit-url)))
           (should (eq 'rss (plist-get out :source)))
-          ;; Retry-After 99 is capped by the max-wait defcustom (30).
-          (should (equal '(30) sleeps)))))))
+          ;; Retry-After 99 is capped by the max-wait defcustom (30) and
+          ;; then by the remaining budget minus 3s (25 - 3 = 22).
+          (should (equal '(22.0) sleeps)))))))
 
 (ert-deftest anvil-web-test-reddit-429-gives-up-after-retries ()
   (let (sleeps)
     (anvil-web-test--with-stub
         (list (anvil-web-test--response 403)
-              (anvil-web-test--response 429 '(:retry-after "1"))
-              (anvil-web-test--response 429 '(:retry-after "1"))
               (anvil-web-test--response 429 '(:retry-after "1"))
               (anvil-web-test--response 429 '(:retry-after "1")))
       (cl-letf (((symbol-function 'sleep-for)
@@ -567,7 +568,7 @@ if nil a small default list is used."
                     (anvil-web-reddit-thread anvil-web-test--reddit-url)
                     :type 'user-error)))
           (should (string-match-p "rss: HTTP 429" (cadr err)))
-          (should (= 3 (length sleeps))))))))
+          (should (= 1 (length sleeps))))))))
 
 (ert-deftest anvil-web-test-reddit-fallback-oauth-and-json-fail-uses-rss ()
   (anvil-web-test--with-creds
@@ -626,13 +627,11 @@ route must decode them instead of inserting them as eight-bit chars."
     (anvil-web-test--with-stub
         (list (anvil-web-test--response 403)
               (anvil-web-test--response 429)
-              (anvil-web-test--response 429)
-              (anvil-web-test--response 429)
               (anvil-web-test--rss-response))
       (cl-letf (((symbol-function 'sleep-for)
                  (lambda (s &rest _) (push s sleeps))))
         (anvil-web-reddit-thread anvil-web-test--reddit-url)
-        (should (equal '(5 10 20) (nreverse sleeps)))))))
+        (should (equal '(3) (nreverse sleeps)))))))
 
 (ert-deftest anvil-web-test-reddit-routes-default-tries-rss-before-json ()
   (anvil-web-test--with-stub (list (anvil-web-test--rss-response))
@@ -686,6 +685,68 @@ route must decode them instead of inserting them as eight-bit chars."
       (anvil-web-reddit-thread anvil-web-test--reddit-url)
       (anvil-web-reddit-thread anvil-web-test--reddit-url 1)
       (should (= 3 (length anvil-web-test--calls))))))
+
+(defmacro anvil-web-test--with-clock (&rest body)
+  "Run BODY with a mocked clock `now'; `sleep-for' advances it.
+Each transport call is logged in `timeouts'; every request costs 1s."
+  (declare (indent 0))
+  `(let ((now 1000.0) (sleeps nil) (timeouts nil))
+     (ignore sleeps timeouts)
+     (cl-letf (((symbol-function 'anvil-web--reddit-now) (lambda () now))
+               ((symbol-function 'sleep-for)
+                (lambda (s &rest _) (push s sleeps) (setq now (+ now s)))))
+       ,@body)))
+
+(ert-deftest anvil-web-test-reddit-budget-caps-sleep-and-timeout ()
+  (anvil-web-test--with-stub
+      (list (anvil-web-test--response 429 '(:retry-after "99"))
+            (anvil-web-test--rss-response))
+    (anvil-web-test--with-clock
+      (let ((anvil-web-reddit-routes '(rss))
+            (anvil-web-reddit-total-budget-sec 10))
+        (anvil-web-reddit-thread anvil-web-test--reddit-url)
+        ;; remaining 10 - 3 = 7 < Retry-After 99 and < max-wait 30
+        (should (equal '(7.0) sleeps))
+        ;; first request timeout = min(15, 10); second = min(15, 3) = 3
+        (should (equal '(3 10)
+                       (mapcar (lambda (c) (plist-get c :timeout))
+                               anvil-web-test--calls)))))))
+
+(ert-deftest anvil-web-test-reddit-budget-exhausted-stops-requests ()
+  (anvil-web-test--with-stub
+      (list (anvil-web-test--response 429 '(:retry-after "1"))
+            (anvil-web-test--rss-response))
+    (anvil-web-test--with-clock
+      (let ((anvil-web-reddit-routes '(rss json))
+            (anvil-web-reddit-total-budget-sec 3)
+            (orig (symbol-function 'anvil-http--request)))
+        ;; Every request consumes the whole budget.
+        (cl-letf (((symbol-function 'anvil-http--request)
+                   (lambda (&rest args)
+                     (setq now (+ now 3))
+                     (apply orig args))))
+         (let ((err (should-error
+                    (anvil-web-reddit-thread anvil-web-test--reddit-url)
+                    :type 'user-error)))
+          (should (string-match-p "budget exhausted" (cadr err)))
+          (should (string-match-p "paste" (cadr err)))
+          ;; budget spent: no sleep, no retry, json never tried
+          (should (null sleeps))
+          (should (= 1 (length anvil-web-test--calls)))))))))
+
+(ert-deftest anvil-web-test-reddit-budget-skips-routes-once-spent ()
+  (anvil-web-test--with-stub
+      (list (anvil-web-test--response 403))
+    (anvil-web-test--with-clock
+      (cl-letf (((symbol-function 'anvil-http--request)
+                 (lambda (&rest _)
+                   (setq now (+ now 30))
+                   (anvil-web-test--response 403))))
+        (let ((anvil-web-reddit-routes '(json rss)))
+          (let ((err (should-error
+                      (anvil-web-reddit-thread anvil-web-test--reddit-url)
+                      :type 'user-error)))
+            (should (string-match-p "rss: budget exhausted" (cadr err)))))))))
 
 ;;;; --- module lifecycle -------------------------------------------------
 
