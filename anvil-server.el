@@ -1361,17 +1361,20 @@ Returns a JSON-RPC response string for the request."
 (defun anvil-server--handle-discover (id server-id)
   "Handle modern `server/discover' request ID for SERVER-ID.
 Advertise the supported protocol versions of both eras and the same
-capabilities `initialize' reports."
-  (anvil-server--jsonrpc-response-from-result-json
-   id
-   (concat "{\"supportedVersions\":["
-           (mapconcat #'json-encode
-                      (append anvil-server-modern-protocol-versions
-                              (list anvil-server-protocol-version))
-                      ",")
-           "],\"capabilities\":"
-           (anvil-server--capabilities-json server-id)
-           "}")))
+capabilities `initialize' reports.  The modern result also carries the
+cache fields `ttlMs' and `cacheScope', which the spec requires."
+  (let ((anvil-server--modern-result-extra
+         "\"ttlMs\":60000,\"cacheScope\":\"private\""))
+    (anvil-server--jsonrpc-response-from-result-json
+     id
+     (concat "{\"supportedVersions\":["
+             (mapconcat #'json-encode
+                        (append anvil-server-modern-protocol-versions
+                                (list anvil-server-protocol-version))
+                        ",")
+             "],\"capabilities\":"
+             (anvil-server--capabilities-json server-id)
+             "}"))))
 
 (defun anvil-server--handle-initialize (id server-id)
   "Handle initialize request with ID for SERVER-ID.

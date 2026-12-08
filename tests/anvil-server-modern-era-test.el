@@ -62,6 +62,8 @@
      (should (cl-find "2026-07-28" supported-versions :test #'equal))
      (should (cl-find "2025-03-26" supported-versions :test #'equal))
      (should (assq 'tools capabilities))
+     (should (numberp (alist-get 'ttlMs result)))
+     (should (equal "private" (alist-get 'cacheScope result)))
      (should (equal "anvil"
                     (alist-get 'name server-info))))))
 
