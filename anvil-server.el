@@ -1364,7 +1364,7 @@ Advertise the supported protocol versions of both eras and the same
 capabilities `initialize' reports."
   (anvil-server--jsonrpc-response-from-result-json
    id
-   (concat "{\"supportedVersions\":["
+   (concat "{\"ttlMs\":0,\"cacheScope\":\"private\",\"supportedVersions\":["
            (mapconcat #'json-encode
                       (append anvil-server-modern-protocol-versions
                               (list anvil-server-protocol-version))

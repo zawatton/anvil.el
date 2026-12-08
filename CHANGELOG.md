@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Include the required cache fields in MCP `server/discover` replies so Codex 0.174.0 can connect.
+
 ## [1.4.1] - 2026-10-04
 
 ### Fixed

@@ -58,6 +58,8 @@
            (alist-get 'io.modelcontextprotocol/serverInfo
                       (alist-get '_meta result))))
      (should (equal "complete" (alist-get 'resultType result)))
+     (should (equal 0 (alist-get 'ttlMs result)))
+     (should (equal "private" (alist-get 'cacheScope result)))
      (should (vectorp supported-versions))
      (should (cl-find "2026-07-28" supported-versions :test #'equal))
      (should (cl-find "2025-03-26" supported-versions :test #'equal))
