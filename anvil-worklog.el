@@ -808,10 +808,26 @@ LIMIT = 20."
                       (if args (list (nreverse args)) nil))))
     (mapcar #'anvil-worklog--row->plist rows)))
 
+(defun anvil-worklog--fts-query (query)
+  "Quote each whitespace-separated term in QUERY for FTS5.
+Pass through queries with quotes, uppercase operators, or prefix stars."
+  (let ((case-fold-search nil)
+        (terms (split-string query nil t)))
+    (if (or (string-match-p "\"" query)
+            (string-match-p
+             "\\(?:\\`\\|[^[:alnum:]_]\\)\\(?:AND\\|OR\\|NOT\\|NEAR\\)\\(?:[^[:alnum:]_]\\|\\'\\)"
+             query)
+            (cl-some (lambda (term) (string-suffix-p "*" term)) terms))
+        query
+      (mapconcat (lambda (term)
+                   (concat "\"" (replace-regexp-in-string "\"" "\"\"" term) "\""))
+                 terms " "))))
+
 (cl-defun anvil-worklog-search (query &key limit machine since until year)
   "FTS5 search the worklog index.  Returns up to LIMIT entries
-ordered by FTS rank (best first).  Empty / whitespace QUERY returns nil."
-  (let* ((q (and (stringp query) (string-trim query)))
+ordered by FTS rank (best first).  Empty / whitespace QUERY returns nil.
+Plain terms are quoted and combined with implicit AND."
+  (let* ((q (and (stringp query) (anvil-worklog--fts-query query)))
          (db (anvil-worklog--db)))
     (when (and q (not (string-empty-p q)))
       (let* ((where (list "worklog_fts MATCH ?"))

@@ -297,6 +297,20 @@ Binds:
 
 ;;;; --- Phase 1b: FTS5 search -----------------------------------------------
 
+(ert-deftest anvil-memory-test/search-matches-hyphenated-term ()
+  "A hyphenated search term finds a memory by body text."
+  (skip-unless (anvil-memory-test--supported-p 'search))
+  (anvil-memory-test--with-env
+    (anvil-memory-test--write
+     (expand-file-name "project_host.md" root)
+     "nelisp-wl host edition\n")
+    (anvil-memory-scan)
+    (dolist (query '("nelisp-wl" "\"nelisp-wl\" OR missing"))
+      (let ((hits (anvil-memory-search query)))
+        (should (= (length hits) 1))
+        (should (equal (file-name-nondirectory (plist-get (car hits) :file))
+                       "project_host.md"))))))
+
 (ert-deftest anvil-memory-test/search-returns-matches ()
   "FTS5 search returns rows whose bodies contain the query token."
   (skip-unless (anvil-memory-test--supported-p 'search))

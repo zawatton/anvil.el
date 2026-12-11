@@ -197,6 +197,27 @@ Binds:
 
 ;;;; --- search ------------------------------------------------------------
 
+(ert-deftest anvil-worklog-test/fts-query ()
+  "Quote plain terms and preserve deliberate FTS5 syntax."
+  (skip-unless (fboundp 'anvil-worklog--fts-query))
+  (should (equal (anvil-worklog--fts-query "nelisp-wl 設計")
+                 "\"nelisp-wl\" \"設計\""))
+  (should (equal (anvil-worklog--fts-query "foo:bar\tor\nSAND")
+                 "\"foo:bar\" \"or\" \"SAND\""))
+  (dolist (query '("a\"b" "foo OR bar" "foo AND bar" "foo NOT bar"
+                   "NEAR(foo bar)" "foo* bar"))
+    (should (equal (anvil-worklog--fts-query query) query))))
+
+(ert-deftest anvil-worklog-test/search-fts-matches-hyphenated-title ()
+  "A hyphenated search term finds a worklog entry by title."
+  (skip-unless (and (anvil-worklog-test--supported-p 'search)
+                    (anvil-worklog-test--supported-p 'add)))
+  (anvil-worklog-test--with-env
+    (anvil-worklog-add "nelisp-wl host edition" "Release notes")
+    (let ((hits (anvil-worklog-search "nelisp-wl")))
+      (should (= (length hits) 1))
+      (should (equal (plist-get (car hits) :title) "nelisp-wl host edition")))))
+
 (ert-deftest anvil-worklog-test/search-fts-matches ()
   "FTS5 trigram (or unicode61) finds substring matches."
   (skip-unless (anvil-worklog-test--supported-p 'search))
