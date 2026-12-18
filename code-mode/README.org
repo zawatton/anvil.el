@@ -150,3 +150,37 @@ PYTHONPATH=.lane-tmp/tokenizer TIKTOKEN_CACHE_DIR=.lane-tmp/tiktoken-cache \
 
 Regenerate the API/schema files with =ulimit -v 8388608; python3 code-mode/generate.py=.
 No new native words, compiler changes or NeLisp gate target files are involved.
+
+* Waiting for long commands: anvil-job
+
+An agent that polls a build re-sends its whole context for every check. In three
+NeLisp lanes on 2026-12-18, polling took 35-68% of input tokens (38% overall).
+=anvil-job= runs one command to completion, writes all output to a log and prints
+one JSON line: state, exit, duration, matching lines and the tail.
+
+#+begin_src bash
+code-mode/bin/anvil-job --log .lane-tmp/build.log -- make test
+#+end_src
+
+Its exit status is the command's own (128+N for a signal, 124 for a timeout or
+stall). =matched= counts every matching line, including those not returned.
+Options: =--show REGEX=, =--matches=, =--tail=, =--timeout=, =--stall= and
+=--address-kib=. A timeout, stall or signal stops the whole process group.
+
+A shell tool may return before the command ends. In Codex, wait inside one
+=exec= call, so the repeated waits never reach the model:
+
+#+begin_src js
+// @exec: {"yield_time_ms": 7200000, "max_output_tokens": 2000}
+let r = await tools.exec_command({cmd: "code-mode/bin/anvil-job --log build.log -- make test", yield_time_ms: 1000});
+let out = r.output;
+while (r.session_id) {
+  r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: 300000});
+  out += r.output;
+}
+text(out);
+#+end_src
+
+Live check (2026-12-18, one run per arm, gpt-6.1-sol, a simulated 7-minute
+build): polling took 24 model turns and 482,083 input tokens; =anvil-job= took 2
+turns and 38,701. Both arms reported the same exit status and failing row.
