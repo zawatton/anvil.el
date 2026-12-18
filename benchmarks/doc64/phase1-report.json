@@ -1,44 +1,56 @@
 {
+  "brief_tokens": 351,
+  "backend": "emacs",
+  "cold_components": {
+    "initialize": 67,
+    "tools_list": 187,
+    "a": 169,
+    "b": 272,
+    "c": 196
+  },
   "method": "actual MCP stdio code-run and fresh direct dispatcher replay",
   "tokenizer": "o200k_base",
   "rows": {
     "a": {
       "direct_tokens": 1119,
-      "warm_tokens": 253,
-      "cold_tokens": 3006,
-      "warm_reduction": 77.390527256479,
-      "cold_reduction": -168.63270777479892,
-      "cold_p95": 0.699,
-      "warm_p95": 0.596,
-      "direct_p95": 0.5745058059692383,
+      "warm_tokens": 191,
+      "cold_tokens": 774,
+      "cold_wire_tokens": 423,
+      "warm_reduction": 82.93118856121538,
+      "cold_reduction": 30.831099195710454,
+      "cold_p95": 0.938,
+      "warm_p95": 0.956,
+      "direct_p95": 1.0256578922271729,
       "optimized_direct_tokens": 129,
-      "optimized_direct_p95": 0.1960432529449463,
+      "optimized_direct_p95": 0.6704151630401611,
       "latency_pass": true
     },
     "b": {
       "direct_tokens": 680576,
-      "warm_tokens": 369,
-      "cold_tokens": 3090,
-      "warm_reduction": 99.94578122061313,
-      "cold_reduction": 99.5459728230205,
-      "cold_p95": 0.144,
-      "warm_p95": 0.147,
-      "direct_p95": 11.319186925888062,
+      "warm_tokens": 289,
+      "cold_tokens": 877,
+      "cold_wire_tokens": 526,
+      "warm_reduction": 99.95753596953169,
+      "cold_reduction": 99.87113856498026,
+      "cold_p95": 0.432,
+      "warm_p95": 0.584,
+      "direct_p95": 21.089007139205933,
       "optimized_direct_tokens": 214,
-      "optimized_direct_p95": 0.050984859466552734,
+      "optimized_direct_p95": 0.18909287452697754,
       "latency_pass": true
     },
     "c": {
       "direct_tokens": 107805,
-      "warm_tokens": 289,
-      "cold_tokens": 3030,
-      "warm_reduction": 99.73192338017716,
-      "cold_reduction": 97.18936969528315,
-      "cold_p95": 0.146,
-      "warm_p95": 0.254,
-      "direct_p95": 0.5356638431549072,
+      "warm_tokens": 218,
+      "cold_tokens": 801,
+      "cold_wire_tokens": 450,
+      "warm_reduction": 99.79778303418209,
+      "cold_reduction": 99.25699179073327,
+      "cold_p95": 0.407,
+      "warm_p95": 0.396,
+      "direct_p95": 1.0051631927490234,
       "optimized_direct_tokens": 158,
-      "optimized_direct_p95": 0.0436859130859375,
+      "optimized_direct_p95": 0.12497448921203613,
       "latency_pass": true
     }
   },
@@ -54,15 +66,114 @@
   "acceptance": "OPEN",
   "tests": {
     "ert": 17,
-    "supervisor": 8,
+    "supervisor": 11,
+    "nelisp_supervisor": 11,
+    "nelisp_without_emacs": 1,
     "memory_limit_kib": 8388608,
-    "cpu": 13
+    "cpu": 12
   },
+  "cold_accounting": "initialize + tools/list + first run + entire 351-token BRIEF-SNIPPET; cold_wire_tokens excludes brief only",
+  "cold_before": {
+    "initialize": 105,
+    "tools_list": 192,
+    "skill_source_a": 2467,
+    "skill_source_b": 2452,
+    "skill_source_c": 2461
+  },
+  "lane_trial": {
+    "status": "PASS",
+    "tasks": [
+      "a",
+      "b",
+      "c"
+    ],
+    "transport": "lane-launch.sh stdio",
+    "oracle_equal": true,
+    "limitation": "scripted lane client; no live model MCP registration or model inference"
+  },
+  "nelisp": {
+    "status": "PASS",
+    "binary": "r150pin/target/nelisp",
+    "dump": "r150pin/build/nemacs-runtime.dump",
+    "requested_path": "r150pin/nelisp absent",
+    "oracle_exit": 0,
+    "rows": {
+      "a": {
+        "direct_tokens": 1119,
+        "warm_tokens": 196,
+        "cold_tokens": 776,
+        "warm_reduction": 82.48436103663985,
+        "cold_reduction": 30.652368185880253,
+        "cold_p95": 5.08,
+        "warm_p95": 9.175,
+        "direct_p95": 0.5745058059692383,
+        "optimized_direct_tokens": 129,
+        "optimized_direct_p95": 0.1960432529449463,
+        "latency_pass": false,
+        "cold_wire_tokens": 425
+      },
+      "b": {
+        "direct_tokens": 680576,
+        "warm_tokens": 295,
+        "cold_tokens": 876,
+        "warm_reduction": 99.9566543633628,
+        "cold_reduction": 99.87128549934174,
+        "cold_p95": 1.569,
+        "warm_p95": 0.807,
+        "direct_p95": 11.319186925888062,
+        "optimized_direct_tokens": 214,
+        "optimized_direct_p95": 0.050984859466552734,
+        "latency_pass": true,
+        "cold_wire_tokens": 525
+      },
+      "c": {
+        "direct_tokens": 107805,
+        "warm_tokens": 225,
+        "cold_tokens": 804,
+        "warm_reduction": 99.79128982885766,
+        "cold_reduction": 99.25420898845138,
+        "cold_p95": 1.563,
+        "warm_p95": 1.524,
+        "direct_p95": 0.5356638431549072,
+        "optimized_direct_tokens": 158,
+        "optimized_direct_p95": 0.0436859130859375,
+        "latency_pass": false,
+        "cold_wire_tokens": 453
+      }
+    },
+    "limitations": [
+      "startup file-error: Cannot open load file warnings (private stderr); task outputs still match",
+      "Slower than GNU reference; latency targets OPEN",
+      "Frozen GNU event data; not live NeLisp native/fallback route evidence",
+      "Direct controls for this optional replay reused historical CPU13 values"
+    ]
+  },
+  "criteria": {
+    "cold_b_c": "PASS",
+    "warm_a": "PASS",
+    "cold_a_80_percent": "OPEN",
+    "warm_b_c": "PASS",
+    "oracle_a_b": "PASS",
+    "oracle_c_frozen_counts_hash": "PASS",
+    "oracle_c_live_native_fallback": "OPEN",
+    "failure_contracts": "PASS",
+    "gnu_latency": "PASS",
+    "gnu_startup_2s": "PASS",
+    "nelisp_backend": "PASS",
+    "launcher_stdio_trial": "PASS",
+    "live_model_lane_trial": "OPEN",
+    "native_host_control": "OPEN",
+    "model_latency": "OPEN"
+  },
+  "startup_evidence": "GNU cold total bounds worker startup; separately instrumented startup unavailable",
+  "native_words": [],
+  "gate_scope": "No NeLisp target files changed: mutation/parity/integration not run",
+  "token_usage_estimate": "Approximately 20000-25000 conversation tokens; tool inspection/output and implementation reasoning dominate; no exact usage meter",
   "open": [
-    "task a: warm and cold request+response token reduction below 80%",
-    "No real NeLisp native/fallback trace available; explicit-route fixture passes but is not runtime evidence",
-    "Codex native-host control unavailable in this execution context",
-    "Worker startup separately uninstrumented; cold total duration is its measured upper bound",
-    "No model inference latency measured"
+    "task a cold reduction below 80% including brief/discovery",
+    "No live NeLisp native/fallback route producer evidence",
+    "No Codex native-host control or live model MCP lane trial; scripted stdio trial passes",
+    "No model inference latency measured",
+    "Optional NeLisp latency misses reference targets and startup emits missing warnings diagnostic"
   ]
 }

@@ -16,6 +16,9 @@ p=argparse.ArgumentParser(__doc__)
 p.add_argument('--frozen',type=Path,required=True)
 p.add_argument('--out',type=Path,required=True)
 p.add_argument('--reuse-direct',action='store_true',help='Reuse unchanged direct/optimized controls and p95 from OUT')
+p.add_argument('--backend',choices=['emacs','nelisp'],default='emacs')
+p.add_argument('--nelisp-binary',type=Path)
+p.add_argument('--nelisp-dump',type=Path)
 a=p.parse_args(); repo=Path(__file__).resolve().parents[2]
 out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 os.environ['TMPDIR']=str(out);os.environ['TEMP']=str(out);os.environ['TMP']=str(out)
@@ -25,7 +28,10 @@ summary=json.loads((frozen/'summary.json').read_text())
 assert hashlib.sha256(source.read_bytes()).hexdigest()==summary['source']['sha256']
 inputs={'source':source,'logs':frozen/'gate-bundle.log','events':frozen/'corpus.json'}
 state=out/'state';state.mkdir(mode=0o700,exist_ok=True)
-config=out/'config.json';config.write_text(json.dumps(dict(state_root=str(state),inputs={k:dict(path=str(v),export=True) for k,v in inputs.items()})))
+config=out/'config.json'; policy=dict(state_root=str(state),inputs={k:dict(path=str(v),export=True) for k,v in inputs.items()},backend=a.backend)
+if a.backend=='nelisp':
+    policy.update(nelisp_binary=str(a.nelisp_binary.resolve()),nelisp_dump=str(a.nelisp_dump.resolve()))
+config.write_text(json.dumps(policy))
 # Re-run the frozen direct calls, not projections or old timings.
 spec=out/'direct-spec.json';spec.write_text(json.dumps({'calls':[dict(task=r['task'],tool=json.loads(r['request'])['params']['name'],args=json.loads(r['request'])['params']['arguments']) for r in old]}))
 env=dict(os.environ,DOC64_SPEC=str(spec),DOC64_TRACE=str(out/'direct.json'))
@@ -51,9 +57,8 @@ def call(method,params,task):
     return parsed['result']
 bootstrap=[]
 call('initialize',{},'discovery');call('tools/list',{},'discovery')
-# On-demand source acquisition is charged, even though installed helpers need no eval.
-for name in ('definition-callers','gate-summary','regexp-census'):
-    call('tools/call',dict(name='anvil-code-search',arguments=dict(query=name,source=True)),'acquire-'+name)
+# BRIEF-SNIPPET supplies installed signatures; no source fetch is required.
+# Discovery is still charged independently to every task.
 programs={
 'a':'(anvil-api-definition-callers :handle "source" :symbol "nelisp-standalone--regexp-bytecode-src")',
 'b':'(anvil-api-gate-summary :handle "logs")',
@@ -136,15 +141,18 @@ assert normalized['a']['definitions']==defs,(normalized['a'],defs)
 assert normalized['a']['callers']==calls,(normalized['a'],calls)
 def tokens(r):return sum(len(enc.encode(r[k],disallowed_special=())) for k in ('request','response'))
 def p95(xs):return sorted(xs)[-1]
-report={'method':'actual MCP stdio code-run and fresh direct dispatcher replay','tokenizer':'o200k_base','rows':{},'oracle_exit':oracle.returncode,'oracle_a':'exact spans and callers matched independent lexical scanner','oracle_b':'all suite names/verdicts/counts matched independent parser','oracle_c':'all retained per-pattern/input/API/route rows and hash matched trace oracle','route_coverage':'GNU frozen traces only; NeLisp runtime native/fallback not measured','optimized_control':'warm preinstalled same helpers through one emacs-eval; no confinement; lower-bound tokens',
+brief_tokens=len(enc.encode((repo/'code-mode/BRIEF-SNIPPET.md').read_text(),disallowed_special=()))
+report={'brief_tokens':brief_tokens,'backend':a.backend,'cold_components':{'initialize':tokens(traffic[0]),'tools_list':tokens(traffic[1]),**{tag:tokens(next(r for r in traffic if r['task']==tag+'-cold')) for tag in 'abc'}},'method':'actual MCP stdio code-run and fresh direct dispatcher replay','tokenizer':'o200k_base','rows':{},'oracle_exit':oracle.returncode,'oracle_a':'exact spans and callers matched independent lexical scanner','oracle_b':'all suite names/verdicts/counts matched independent parser','oracle_c':'all retained per-pattern/input/API/route rows and hash matched trace oracle','route_coverage':'GNU frozen traces only; NeLisp runtime native/fallback not measured','optimized_control':'warm preinstalled same helpers through one emacs-eval; no confinement; lower-bound tokens',
         'model_latency':'not measured','native_host_control':'unavailable: no native-host execution session exposed; open',
         'engine_route':'frozen GNU events lack NeLisp route labels: open'}
 for task,name in zip('abc',('definition-callers','gate-summary','regexp-census')):
     base=sum(tokens(r) for r in direct if r['task']==task and r['iteration']==0)
     warm=next(tokens(r) for r in traffic if r['task']==task+'-warm')
     cold=next(tokens(r) for r in traffic if r['task']==task+'-cold')+sum(tokens(r) for r in traffic if r['task'] in ('discovery','acquire-'+name))
+    wire_cold=cold
+    cold+=brief_tokens
     d=cached['rows'][task]['direct_p95'] if cached else p95([sum(r['seconds'] for r in direct if r['task']==task and r['iteration']==i) for i in range(5)])
     opt=next(tokens(r) for r in optimized if r['task']==task)
-    report['rows'][task]=dict(direct_tokens=base,warm_tokens=warm,cold_tokens=cold,warm_reduction=100*(1-warm/base),cold_reduction=100*(1-cold/base),cold_p95=p95(timings[task][:5]),warm_p95=p95(timings[task][5:]),direct_p95=d,optimized_direct_tokens=opt,optimized_direct_p95=p95([r["seconds"] for r in optimized if r["task"]==task]),latency_pass=p95(timings[task][5:])<=(d+.1 if task=="a" else d*1.2))
+    report['rows'][task]=dict(direct_tokens=base,warm_tokens=warm,cold_tokens=cold,cold_wire_tokens=wire_cold,warm_reduction=100*(1-warm/base),cold_reduction=100*(1-cold/base),cold_p95=p95(timings[task][:5]),warm_p95=p95(timings[task][5:]),direct_p95=d,optimized_direct_tokens=opt,optimized_direct_p95=p95([r["seconds"] for r in optimized if r["task"]==task]),latency_pass=p95(timings[task][5:])<=(d+.1 if task=="a" else d*1.2))
 for name,value in [('traffic.json',traffic),('report.json',report),('results.json',results)]: (out/name).write_text(json.dumps(value,ensure_ascii=False,indent=2))
 print(json.dumps(report,ensure_ascii=False))
