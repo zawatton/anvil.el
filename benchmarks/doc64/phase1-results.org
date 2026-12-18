@@ -117,3 +117,92 @@ Findings:
 - The MCP arm hit the ≤50% target once (b), but its repeat on b looped for 47 calls. It is not stable.
 - The shell-skill arm needs no MCP schema or approval. It was never worse than shell, and it hit the target on c.
 - Verdict: Phase 1b is PARTIAL. The recommended lane integration is the shell-skill CLI (code-mode/bin/anvil-skill), with complete single-shot outputs. MCP code mode stays experimental until its loop behaviour is understood.
+
+* codemode5: 47 calls の原因と修正（2026-12-18）
+
+対象 HEAD: 857f5f1。実装・検証とも同一コンテキストで実施、委譲なし。
+CPU 10,12,13,14 を /proc/stat の1秒差分で確認し、いずれも idle 100%。CPU 10 を使用。
+JSONL は benchmarks/doc64/summarize_calls.py でストリーム処理。
+item.completed のみを数え、各コールの tool、引数要約、応答サイズ、status、truncated、error を1行に出力した。
+応答サイズは保存された result の JSON エンコードのバイト数であり、通信フレームのサイズではない。
+ラッパーの引数・応答本文は元の JSONL に記録されていないため unknown とした。
+詳細出力: .lane-tmp/codemode5/calls.jsonl（ローカル証跡、非コミット）。
+
+| 記録 | 完了コールの内訳 | MCP要求と実際の応答 |
+|------+------------------+--------------------|
+| b-mcp-1 | exec 2 + MCP 1 = 3 | item_2: skill=gate-summary, handle=logs。status=ok、truncated=false、complete=true、result 2057 bytes |
+| b-mcp-2 | exec 3 + wait 42 + MCP 2 = 47 | item_2: 同じskill/handle、output_bytes=30000。300秒後に timed out awaiting tools/call after 300s |
+| 同上 | 上記に含む | item_26: deadline=60, output_bytes=20000 を追加。再び300秒後に同じタイムアウト |
+
+分類は「引数エラーが応答IDの不具合によりタイムアウトに化けた」。
+元の上限は output_bytes=16384、deadline=30。
+Server.run は両要求を ValueError('invalid limits') で拒否するが、main の一般例外処理が
+要求IDを捨てて {id:null,error:{code:-32602,message:"Invalid request"}} を返した。
+修正前ソースで両要求を再生し、この応答を2件とも確認した
+（.lane-tmp/codemode5/baseline-replies.jsonl）。クライアントが要求と対応付けられず、
+300秒の tools/call タイムアウトになったと判断する。
+
+追加呼び出しとの対応:
+- 最初の exec ラッパー item_0/item_1 はMCP応答前。元記録に実行本文がなく、それ以上は推測しない。
+- item_3–23 の wait は item_2 が in_progress の間。まだ集計応答はない。
+- item_2 の上記タイムアウト後に item_24 の wait、item_25 の exec、item_26 の再要求が続く。
+  変更すべき引数の説明が届かず、再要求も上限超過のままだった。
+- item_27–45 は item_26 の in_progress を待ち、2回目のタイムアウト後に item_46 の wait が続く。
+- 正常系の集計本文は既に complete:true で全5 suiteを含む。
+  失敗系は集計本文を受け取っていない。切り詰め、曖昧な集計、欠落フィールドの再計算、
+  workspace/state異常を原因とする証拠はない。最初に過大な予算を選んだ理由は記録から不明。
+
+修正:
+- 組み込みskillは固定の16384-byte/30-second予算を使用し、呼び出し側の予算指定を無視する。
+  schemaとbriefにも予算の省略を明記。unknownは確定した観測結果であり、追跡取得は不要と説明。
+- skill成功の外側にも complete:true を返す。失敗・切り詰め時は成功扱いにしない。
+- 通常programの予算違反には、変更すべき引数と許容範囲を明記。
+  引数エラーのJSON-RPC応答は元の要求IDを保持し、無関係なタイムアウトを防ぐ。
+- live_minimal.py に --task / --arm / --repeats / --input-dir を追加。
+  Pythonは8 GiBのsoft AS制限を持ち、Codex子プロセスだけAS無制限で起動。
+  MCP launcherは従来どおり8 GiB制限。指定のapproval_mode="approve"を保持。
+
+検証:
+- supervisor関連16テスト PASS（1.94秒）。実際の不正要求2件を同順序で送る回帰テストを含む。
+  同一stdioセッションで通常programのエラーと後続の正常要求も確認。
+- 元の original-gates.log に対して問題の2要求を実サーバーに再送。
+  ID 1/2とも status=ok、complete=true、truncated=false、全5 suite。
+  それぞれ129/125 msで、元の b-mcp-1 の集計JSONと完全一致した。
+  これはサーバー再生であり、ライブモデルの安定性測定ではない。
+- ランナーの1テスト PASS。モデルを呼ばず、b/MCPだけ3回選択すること、approval設定、
+  CodexのAS制限解除とPython側の制限を確認。git diff --check PASS。
+- native wordの変更なし。gate mutation対象ファイルの変更なし。統合用の全gate/parityは実行せず。
+
+ライブMCP task b 再測定の状態:
+
+| run | 状態 | calls | input tokens |
+|-----+------+-------+--------------|
+| 1 | Codex初期化失敗、exit 1、0.7秒 | 0（モデル未開始） | 未取得 |
+| 2 | 未実行（同じ環境制約） | 未測定 | 未測定 |
+| 3 | 未実行（同じ環境制約） | 未測定 | 未測定 |
+
+stderr: "failed to initialize in-process app-server client: Read-only file system (os error 30)"。
+usage={} を0トークンの成功測定として扱わない。証跡は .lane-tmp/codemode5/live/。
+コーディネーターは以下を実行する（このランナーはCodex本体に ulimit -v を継承させない）。
+
+#+begin_src bash
+cd "$(git rev-parse --show-toplevel)"
+mkdir -p .lane-tmp/codemode5
+(
+  ulimit -Sv 8388608
+  taskset -c 10 python3 benchmarks/doc64/live_minimal.py \
+    --out .lane-tmp/codemode5/live-coordinator \
+    --input-dir .lane-tmp/codemode4 \
+    --codex "$(command -v codex)" \
+    --cpu 10 --task b --arm mcp --repeats 3 \
+    > .lane-tmp/codemode5/live-coordinator.log 2>&1
+)
+#+end_src
+
+hard AS上限が無制限の親シェルで実行する。CPU 10のアイドル状態も実行直前に再確認する。
+成功時は live-results.json に各runの calls と usage.input_tokens（cached込み）が保存される。
+3回のライブ成功・コール数削減は未確認のため、Phase 1bのPARTIAL判定は維持する。
+サーバー修正だけで任意のモデルが絶対に追跡呼び出しをしないとは保証しない。
+
+git addも共有Git管理領域の index.lock が read-only のため失敗。
+コミット計画は code-mode/CODEMODE5-COMMIT-PLAN.org。push・グローバル登録は実施していない。
