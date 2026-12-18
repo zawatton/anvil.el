@@ -7,8 +7,9 @@
 
 * STATUS
 
-DRAFT — design and payload measurement only. No code-mode tool, sandbox,
-generated API or skill described below is implemented by this change.
+DRAFT — Phase 1 prototype only, opt-in and Linux only. The implementation is in
+code-mode/ and anvil-code-mode.el; open criteria are listed in
+benchmarks/doc64/phase1-results.org. Later phases are design only.
 Depends on Docs 28, 34 and 62. The MVP is read-only and opt-in.
 The 80% reduction is a release criterion, not a claimed production result.
 

@@ -196,16 +196,6 @@ Doc 26-29 の既存省トークン層が触れていない消費 — fusion/veri
 |----+--------------------------------------------------------------+------------+----------+------+-------|
 | 62 | [[file:62-token-thrift.org][Token Thrift Wave 2 — telemetry / router / distiller / caches]] | 61, 26-28, 36 | 中 | — | DRAFT (Ph1 進行中) |
 
-** Code Mode (Doc 64, DRAFT, 2026-12-18)
-
-Compose Anvil tools inside a bounded program; keep intermediate data local,
-discover API definitions on demand, and return compact results. Design only;
-includes measured MCP payload baselines and explicitly labeled projections.
-
-| # | Doc | Dependencies | Effort | Status |
-|---+-----+--------------+--------+--------|
-| 64 | [[file:64-code-mode.org][Code Mode — bounded programmatic tool calling]] | 28, 34, 62 | Large | DRAFT |
-
 監査元 → 取り込み先:
 
 | 監査元 (X OSS)         | 取り込み先 / 判定                         |
@@ -214,6 +204,16 @@ includes measured MCP payload baselines and explicitly labeled projections.
 | Karpathy LLM Wiki/STORM | Doc 58 (合成→KB + 定期 lint。大半は既存)  |
 | OfficeCLI              | Doc 59 (外部 wrapper、PILOT 通過が gate)  |
 | vibecode-pro-max-kit   | Doc 60 (本体見送り、retry上限+INNOVATE のみ) |
+
+** Code Mode (Doc 64, DRAFT, 2026-12-18)
+
+Compose Anvil tools inside a bounded program; keep intermediate data local,
+discover API definitions on demand, and return compact results. An opt-in
+Linux-only Phase 1 prototype is in code-mode/; later phases are design only.
+
+| # | Doc | Dependencies | Effort | Status |
+|---+-----+--------------+--------+--------|
+| 64 | [[file:64-code-mode.org][Code Mode — bounded programmatic tool calling]] | 28, 34, 62 | Large | DRAFT |
 
 * Status Legend
 

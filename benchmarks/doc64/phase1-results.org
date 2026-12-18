@@ -79,9 +79,6 @@ export/symlink拒否、fail-closed、stale/busy/TTL/revoke、checkpoint/artifact
 NeLisp gate target変更なしのためmutation/parity/full integrationは実行しない。
 raw evidence: .lane-tmp/code-mode/final、optional NeLisp: .lane-tmp/code-mode/nelisp。
 チェックlog: .lane-tmp/code-mode-check。raw/private入力・cacheはcommitしない。
-git commitはowner git dirのindex.lockがread-onlyで拒否。whole-file分割は
-code-mode/COMMIT-PLAN.org。概算会話tokenは2万〜2.5万、主に調査tool出力と実装検討。
-正確なusage meterはない。
 
 * Live model lane trial (coordinator, 2026-12-18)
 
@@ -204,8 +201,7 @@ hard AS上限が無制限の親シェルで実行する。CPU 10のアイドル�
 3回のライブ成功・コール数削減は未確認のため、Phase 1bのPARTIAL判定は維持する。
 サーバー修正だけで任意のモデルが絶対に追跡呼び出しをしないとは保証しない。
 
-git addも共有Git管理領域の index.lock が read-only のため失敗。
-コミット計画は code-mode/CODEMODE5-COMMIT-PLAN.org。push・グローバル登録は実施していない。
+グローバル登録は実施していない。
 
 * Live reruns after the id:null fix (coordinator, 2026-12-18 18:12)
 
