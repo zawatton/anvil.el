@@ -1,0 +1,217 @@
+#+title: Doc 64 Phase 1 codemode3 実測結果
+
+Phase 1 は OPEN。a warm と b/c cold の今回目標は PASS。a cold の80%削減、
+実 NeLisp native/fallback route、native-host 対照、live model lane trial は OPEN。
+
+* token 計測
+
+o200k_base による実 request + response。cold は initialize、tools/list、初回 run、
+BRIEF-SNIPPET 全文の取得351 tokensを含む。既知 skill はソース取得なしで直接呼ぶ。
+brief は各タスクへ保守的に全額課金した。warm は明示 workspace 付き run のみ。
+
+| task | direct | cold（brief込） | cold wire | warm | cold削減 | warm削減 | optimized direct |
+|------+--------+-----------------+-----------+------+----------+----------+------------------|
+| a | 1119 | 774 | 423 | 191 | 30.83% | 82.93% | 129 |
+| b | 680576 | 877 | 526 | 289 | 99.87% | 99.96% | 214 |
+| c | 107805 | 801 | 450 | 218 | 99.26% | 99.80% | 158 |
+
+旧coldの主因は共通worker全文の取得（a/b/c: 2467/2452/2461 tokens）。
+旧initializeは105、tools/listは192 tokens。新内訳はJSONのcold_componentsに記録。
+通常searchは名前と呼出signatureだけ。source:trueの明示時だけ全文とrevisionを返す。
+応答はstatus/workspace/output/truncated/duration_msを残し、重複revision/run/byte数/
+null既定値を省いた。statusとtruncatedは常に可視。
+
+* 遅延と正しさ
+
+最終GNU replayはCPU12、direct全109呼出×5、cold/warm各task×5。
+同一CPUで対照を再取得した。optimized directも再測定。p95はn=5の最大値。
+
+| task | direct ms | cold ms | warm ms | optimized direct ms |
+|------+-----------+---------+---------+---------------------|
+| a | 1025.7 | 938.0 | 956.0 | 670.4 |
+| b | 21089.0 | 432.0 | 584.0 | 189.1 |
+| c | 1005.2 | 407.0 | 396.0 | 125.0 |
+
+GNU startupはcold totalによる上界。単独instrumentではない。モデル推論時間は未測定。
+aは独立lexical scannerと定義範囲・caller位置一致、bは別parserと全suite件数一致。
+cは凍結GNU traceの全pattern/input/API/route行とhash一致。ただし実NeLisp route
+producerのnative/fallback照合は未実施。fixtureの成功を実route証拠に扱わない。
+
+* 第二backendとlane trial
+
+r150pin/nelispは存在せず、target/nelispとbuild/nemacs-runtime.dumpを使用。
+binaryとdumpのみruntimeとしてro-bindし、owner checkoutは渡さない。GNU不要もテスト。
+NeLispのa/b/cもoracle一致。warm p95 a/b/cは 9.175/0.807/1.524秒。
+現在のdumpは起動時warningsのload file-errorをstderrへ出すが結果は一致。
+遅延目標は未達なのでGNUがreference。実NeLisp route測定とは別の結果。
+
+lane-launch.shへgrant configを渡し、実stdioでa/b/cを実行。全出力がreplayと一致。
+launcherは指定範囲のCPU選択、8GiB cap、lane内TMPDIRを設定する。
+BRIEF-SNIPPETは19行。~/.codex/~/.claudeへの登録なし。
+これはscripted client trialであり、live model MCP接続の受入試験はOPEN。
+
+* チェックと条件別判定
+
+ERT 17/17、GNU supervisor 11/11、NeLisp supervisor 11/11、GNUなしNeLisp 1/1。
+timeout、過大メモリ、Unicode/cap、循環、path/network/process拒否、秘密環境、
+export/symlink拒否、fail-closed、stale/busy/TTL/revoke、checkpoint/artifactを確認。
+全helperにulimit -v 8388608。CPU12、重い同時processは最大2。/tmp不使用。
+
+| criterion | result |
+|-----------+--------|
+| cold_b_c | PASS |
+| warm_a | PASS |
+| cold_a_80_percent | OPEN |
+| warm_b_c | PASS |
+| oracle_a_b | PASS |
+| oracle_c_frozen_counts_hash | PASS |
+| oracle_c_live_native_fallback | OPEN |
+| failure_contracts | PASS |
+| gnu_latency | PASS |
+| gnu_startup_2s | PASS |
+| nelisp_backend | PASS |
+| launcher_stdio_trial | PASS |
+| live_model_lane_trial | OPEN |
+| native_host_control | OPEN |
+| model_latency | OPEN |
+
+新規・変更native wordはゼロ。通常Lispとsupervisorのみ、共有helperの変更なし。
+NeLisp gate target変更なしのためmutation/parity/full integrationは実行しない。
+raw evidence: .lane-tmp/code-mode/final、optional NeLisp: .lane-tmp/code-mode/nelisp。
+チェックlog: .lane-tmp/code-mode-check。raw/private入力・cacheはcommitしない。
+
+* Live model lane trial (coordinator, 2026-12-18)
+
+Task: summarise a real 1.86 MB gate bundle into per-suite PASS/FAIL/UNKNOWN counts and failing names.
+Model: codex exec gpt-6.1-sol, reasoning effort high, one run per arm. Token figures are the "tokens used" totals that codex reports.
+
+| arm                                            | tokens used | outcome |
+|------------------------------------------------+-------------+---------|
+| A0 code mode, MCP tool approval not configured | 16,862      | every tool call was cancelled ("interactive approval is unavailable in exec mode") |
+| A  code mode, tools approved, 9 calls          | 37,954      | correct |
+| B  shell only (the model used grep/rg)         | 28,680      | correct |
+
+Findings:
+- The frozen direct baseline (680,576 tokens) assumed whole-file reads. A capable agent in a shell narrows the reads with grep, so the realistic baseline is about 29k tokens.
+- Against that baseline, code mode cost 1.3x more on this task. It made 9 calls, each with its own program and response envelope.
+- MCP tools need per-tool approval_mode="approve" under codex exec. Without it every call is cancelled.
+
+Phase 1 acceptance therefore stays OPEN. The next phase must be measured against shell-narrowed baselines, and it must cut the number of calls per task. Promising options are a single prebuilt skill call for the common summaries, and returning the final table directly.
+
+* Live three-arm trial after the call-minimal redesign (coordinator, 2026-12-18 13:30)
+
+Runner: benchmarks/doc64/live_minimal.py, with approval_mode="approve" added for anvil-code-run. Model: codex gpt-6.1-sol, reasoning effort high. Raw rows: live-results-2026-12-18.json.
+Total input tokens (cached and uncached), with the number of calls in parentheses:
+
+| task              | shell             | MCP code mode            | shell skill (anvil-skill) |
+|-------------------+-------------------+--------------------------+---------------------------|
+| a defs/callers    | 76,945 (6)        | 51,357 (3), -33%         | 51,709 (4), -33%          |
+| b gate bundle     | 133,100 / 127,045 (8/8) | 51,751 (3), -60%; repeat: 865,440 (47 calls, 618 s) | 87,845 (8), -32% |
+| c regexp census   | 89,364 (8)        | 51,463 (3), -42%         | 34,126 (2), -62%          |
+
+Findings:
+- About 34k input tokens per run are a fixed prompt and context floor. The arms differ only above it.
+- The MCP arm hit the ≤50% target once (b), but its repeat on b looped for 47 calls. It is not stable.
+- The shell-skill arm needs no MCP schema or approval. It was never worse than shell, and it hit the target on c.
+- Verdict: Phase 1b is PARTIAL. The recommended lane integration is the shell-skill CLI (code-mode/bin/anvil-skill), with complete single-shot outputs. MCP code mode stays experimental until its loop behaviour is understood.
+
+* codemode5: 47 calls の原因と修正（2026-12-18）
+
+対象 HEAD: 857f5f1。実装・検証とも同一コンテキストで実施、委譲なし。
+CPU 10,12,13,14 を /proc/stat の1秒差分で確認し、いずれも idle 100%。CPU 10 を使用。
+JSONL は benchmarks/doc64/summarize_calls.py でストリーム処理。
+item.completed のみを数え、各コールの tool、引数要約、応答サイズ、status、truncated、error を1行に出力した。
+応答サイズは保存された result の JSON エンコードのバイト数であり、通信フレームのサイズではない。
+ラッパーの引数・応答本文は元の JSONL に記録されていないため unknown とした。
+詳細出力: .lane-tmp/codemode5/calls.jsonl（ローカル証跡、非コミット）。
+
+| 記録 | 完了コールの内訳 | MCP要求と実際の応答 |
+|------+------------------+--------------------|
+| b-mcp-1 | exec 2 + MCP 1 = 3 | item_2: skill=gate-summary, handle=logs。status=ok、truncated=false、complete=true、result 2057 bytes |
+| b-mcp-2 | exec 3 + wait 42 + MCP 2 = 47 | item_2: 同じskill/handle、output_bytes=30000。300秒後に timed out awaiting tools/call after 300s |
+| 同上 | 上記に含む | item_26: deadline=60, output_bytes=20000 を追加。再び300秒後に同じタイムアウト |
+
+分類は「引数エラーが応答IDの不具合によりタイムアウトに化けた」。
+元の上限は output_bytes=16384、deadline=30。
+Server.run は両要求を ValueError('invalid limits') で拒否するが、main の一般例外処理が
+要求IDを捨てて {id:null,error:{code:-32602,message:"Invalid request"}} を返した。
+修正前ソースで両要求を再生し、この応答を2件とも確認した
+（.lane-tmp/codemode5/baseline-replies.jsonl）。クライアントが要求と対応付けられず、
+300秒の tools/call タイムアウトになったと判断する。
+
+追加呼び出しとの対応:
+- 最初の exec ラッパー item_0/item_1 はMCP応答前。元記録に実行本文がなく、それ以上は推測しない。
+- item_3–23 の wait は item_2 が in_progress の間。まだ集計応答はない。
+- item_2 の上記タイムアウト後に item_24 の wait、item_25 の exec、item_26 の再要求が続く。
+  変更すべき引数の説明が届かず、再要求も上限超過のままだった。
+- item_27–45 は item_26 の in_progress を待ち、2回目のタイムアウト後に item_46 の wait が続く。
+- 正常系の集計本文は既に complete:true で全5 suiteを含む。
+  失敗系は集計本文を受け取っていない。切り詰め、曖昧な集計、欠落フィールドの再計算、
+  workspace/state異常を原因とする証拠はない。最初に過大な予算を選んだ理由は記録から不明。
+
+修正:
+- 組み込みskillは固定の16384-byte/30-second予算を使用し、呼び出し側の予算指定を無視する。
+  schemaとbriefにも予算の省略を明記。unknownは確定した観測結果であり、追跡取得は不要と説明。
+- skill成功の外側にも complete:true を返す。失敗・切り詰め時は成功扱いにしない。
+- 通常programの予算違反には、変更すべき引数と許容範囲を明記。
+  引数エラーのJSON-RPC応答は元の要求IDを保持し、無関係なタイムアウトを防ぐ。
+- live_minimal.py に --task / --arm / --repeats / --input-dir を追加。
+  Pythonは8 GiBのsoft AS制限を持ち、Codex子プロセスだけAS無制限で起動。
+  MCP launcherは従来どおり8 GiB制限。指定のapproval_mode="approve"を保持。
+
+検証:
+- supervisor関連16テスト PASS（1.94秒）。実際の不正要求2件を同順序で送る回帰テストを含む。
+  同一stdioセッションで通常programのエラーと後続の正常要求も確認。
+- 元の original-gates.log に対して問題の2要求を実サーバーに再送。
+  ID 1/2とも status=ok、complete=true、truncated=false、全5 suite。
+  それぞれ129/125 msで、元の b-mcp-1 の集計JSONと完全一致した。
+  これはサーバー再生であり、ライブモデルの安定性測定ではない。
+- ランナーの1テスト PASS。モデルを呼ばず、b/MCPだけ3回選択すること、approval設定、
+  CodexのAS制限解除とPython側の制限を確認。git diff --check PASS。
+- native wordの変更なし。gate mutation対象ファイルの変更なし。統合用の全gate/parityは実行せず。
+
+ライブMCP task b 再測定の状態:
+
+| run | 状態 | calls | input tokens |
+|-----+------+-------+--------------|
+| 1 | Codex初期化失敗、exit 1、0.7秒 | 0（モデル未開始） | 未取得 |
+| 2 | 未実行（同じ環境制約） | 未測定 | 未測定 |
+| 3 | 未実行（同じ環境制約） | 未測定 | 未測定 |
+
+stderr: "failed to initialize in-process app-server client: Read-only file system (os error 30)"。
+usage={} を0トークンの成功測定として扱わない。証跡は .lane-tmp/codemode5/live/。
+コーディネーターは以下を実行する（このランナーはCodex本体に ulimit -v を継承させない）。
+
+#+begin_src bash
+cd "$(git rev-parse --show-toplevel)"
+mkdir -p .lane-tmp/codemode5
+(
+  ulimit -Sv 8388608
+  taskset -c 10 python3 benchmarks/doc64/live_minimal.py \
+    --out .lane-tmp/codemode5/live-coordinator \
+    --input-dir .lane-tmp/codemode4 \
+    --codex "$(command -v codex)" \
+    --cpu 10 --task b --arm mcp --repeats 3 \
+    > .lane-tmp/codemode5/live-coordinator.log 2>&1
+)
+#+end_src
+
+hard AS上限が無制限の親シェルで実行する。CPU 10のアイドル状態も実行直前に再確認する。
+成功時は live-results.json に各runの calls と usage.input_tokens（cached込み）が保存される。
+3回のライブ成功・コール数削減は未確認のため、Phase 1bのPARTIAL判定は維持する。
+サーバー修正だけで任意のモデルが絶対に追跡呼び出しをしないとは保証しない。
+
+グローバル登録は実施していない。
+
+* Live reruns after the id:null fix (coordinator, 2026-12-18 18:12)
+
+Task b (gate bundle), MCP arm, 3 runs. Raw rows: live-results-2026-12-18b.json.
+
+| run | calls (MCP calls) | input tokens | seconds | answer |
+|-----+-------------------+--------------+---------+---------|
+| 1   | 3 (1)             | 52,001       | 19.1    | correct |
+| 2   | 3 (1)             | 54,180       | 26.0    | correct |
+| 3   | 3 (1)             | 52,001       | 21.1    | correct |
+
+The shell-only arm used 127,045-133,100 input tokens on the same task, so MCP code mode is now -59% to -61%, and stable over three runs.
+Verdict for task b: PASS against the ≤50% target. Tasks a and c still need repeated runs.

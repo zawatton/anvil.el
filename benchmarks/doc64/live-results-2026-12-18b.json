@@ -1,0 +1,50 @@
+[
+  {
+    "task": "b",
+    "arm": "mcp",
+    "repeat": 1,
+    "exit": 0,
+    "seconds": 19.1,
+    "usage": {
+      "input_tokens": 52001,
+      "cached_input_tokens": 46236,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 423,
+      "reasoning_output_tokens": 0
+    },
+    "calls": 3,
+    "tokens": 6188
+  },
+  {
+    "task": "b",
+    "arm": "mcp",
+    "repeat": 2,
+    "exit": 0,
+    "seconds": 26.0,
+    "usage": {
+      "input_tokens": 54180,
+      "cached_input_tokens": 47324,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 443,
+      "reasoning_output_tokens": 0
+    },
+    "calls": 3,
+    "tokens": 7299
+  },
+  {
+    "task": "b",
+    "arm": "mcp",
+    "repeat": 3,
+    "exit": 0,
+    "seconds": 21.1,
+    "usage": {
+      "input_tokens": 52001,
+      "cached_input_tokens": 46236,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 506,
+      "reasoning_output_tokens": 53
+    },
+    "calls": 3,
+    "tokens": 6271
+  }
+]

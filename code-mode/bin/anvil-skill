@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ulimit -v 8388608
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+exec python3 "$repo/code-mode/skill_cli.py" "$@"

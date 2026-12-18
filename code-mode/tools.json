@@ -1,0 +1,44 @@
+[
+  {
+    "name": "anvil-code-run",
+    "description": "One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Skills use a fixed 16384-byte reply budget and 30-second deadline; omit output_bytes and deadline. Complete results include complete:true; unknown counts are null and need no follow-up.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "type": "string",
+          "enum": [
+            "gate-summary",
+            "regexp-census",
+            "definition-callers"
+          ]
+        },
+        "handle": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string",
+          "maxLength": 32768
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "output_bytes": {
+          "type": "integer",
+          "description": "Program only: 512\u201316384 bytes. Ignored for skills; omit."
+        },
+        "deadline": {
+          "type": "integer",
+          "description": "Program only: 1\u201330 seconds. Ignored for skills; omit."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]
