@@ -1,19 +1,13 @@
-Use `code-mode/lane-launch.sh CONFIG.json` as a lane-local stdio MCP server.
-CONFIG grants immutable inputs: `{"state_root":"/lane/private-state","inputs":{"source":{"path":"/lane/file.el","export":true}}}`.
-The state directory must be private (0700); grant only fully exportable data.
-Use `anvil-code-run` for multi-step reads, loops, filtering and small summaries.
-Send one Elisp expression in `program`; use `progn` to group forms.
-Three installed skills need no search or source fetch:
-- `(anvil-api-definition-callers :handle "source" :symbol "NAME")`
-- `(anvil-api-gate-summary :handle "logs")`
-- `(anvil-api-regexp-census :handle "events")`
-Handles refer only to configured inputs; choose matching grants in CONFIG.
-Use `anvil-code-search` for short signatures; `source:true` explicitly fetches docs/source.
-Pass the returned `workspace` on later runs to reuse artifacts/checkpoints.
-Read `status` and `truncated` on every response; partial results are not complete.
-`output_bytes` caps the ENTIRE UTF-8 MCP reply: 512–16384, default 4096.
-`deadline` is 1–30 seconds, default 30; program size is at most 32768 bytes.
-On truncation, narrow the result or page the artifact; never assume omitted rows passed.
-Status, workspace, output, truncation and duration are returned; revision is opt-in via search.
-GNU Emacs is the reference backend; optional NeLisp is configured in README.org.
-Do not register this experiment in ~/.codex or ~/.claude.
+Use lane-local `code-mode/lane-launch.sh CONFIG.json`; register nothing globally.
+CONFIG grants fully exportable immutable files via named handles and a private state_root.
+One tool, `anvil-code-run`: pass `skill` and `handle` for complete task answers:
+- `gate-summary`: suite PASS/FAIL/skipped, unknown terminal counts, failing names and comparison statistics.
+- `regexp-census`: all corpus/API/route groups, event and unique-pattern counts; missing routes stay unknown.
+- `definition-callers`: add `symbol` for exact definition spans and syntactic call locations; dynamic calls stay unknown.
+No search or source fetch is needed. Alternatively pass one Elisp `program`.
+Skill output is complete JSON, without Lisp printer abbreviation; program output retains its Lisp contract.
+Check `status` and `truncated`; errors include `next` guidance. A partial result is never complete.
+Skills default to a 16384-byte reply cap, programs to 4096; explicit caps range 512–16384.
+For shell lanes use `code-mode/bin/anvil-skill SKILL FILE [SYMBOL] --state-root LANE_DIR`.
+The shell command uses the same confined worker and prints only the result JSON on success.
+Under `codex exec`, set `-c 'mcp_servers.anvil-code-mode.tools.anvil-code-run.approval_mode="approve"'`.

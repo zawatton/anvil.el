@@ -71,7 +71,7 @@
          (schema (alist-get 'inputSchema (car (json-read-file "code-mode/tools.json")))))
     (should (equal (alist-get 'type (alist-get 'output_bytes (alist-get 'properties schema))) "integer"))
     (should (equal (sort (mapcar #'symbol-name (mapcar #'car (alist-get 'properties schema))) #'string<)
-                   (sort '("program" "workspace" "expected_revision" "output_bytes" "deadline") #'string<)))))
+                   (sort '("program" "workspace" "expected_revision" "output_bytes" "deadline" "skill" "handle" "symbol") #'string<)))))
 
 (ert-deftest code-mode-definition-oracle ()
   (let* ((r (code-test-run "(anvil-api-definition-callers :handle \"source\" :symbol \"sample\")"))

@@ -1,10 +1,24 @@
 [
   {
     "name": "anvil-code-run",
-    "description": "Run bounded Elisp; granted inputs only.",
+    "description": "One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Complete results include complete:true; unknown counts are null.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "skill": {
+          "type": "string",
+          "enum": [
+            "gate-summary",
+            "regexp-census",
+            "definition-callers"
+          ]
+        },
+        "handle": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        },
         "program": {
           "type": "string",
           "maxLength": 32768
@@ -26,28 +40,6 @@
           "maximum": 30
         }
       },
-      "required": [
-        "program"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "anvil-code-search",
-    "description": "Find skill signatures; source is opt-in.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "query": {
-          "type": "string"
-        },
-        "source": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "query"
-      ],
       "additionalProperties": false
     }
   }

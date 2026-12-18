@@ -19,9 +19,37 @@ code-mode/lane-launch.sh /absolute/lane/config.json
 The launcher samples only CPUs 10,12,13,14, chooses the most idle allowed CPU,
 sets the 8 GiB virtual-memory cap and lane-local temp directory, then execs the
 stdio server. No files or settings are installed in ~/.codex or ~/.claude.
-Copy BRIEF-SNIPPET.md (19 lines) into a lane brief; installed skills are callable
-by name without fetching documentation. Search normally returns name/signature
-pointers only. =source:true= explicitly requests the shared source and revision.
+Copy BRIEF-SNIPPET.md into a lane brief. The advertised surface is one
+=anvil-code-run= tool. Pass =skill= and =handle=, plus =symbol= for
+=definition-callers=. No discovery call is needed. An arbitrary =program=
+remains available, exclusive with =skill=. The legacy API functions and local
+search dispatch remain for old clients; search is no longer advertised.
+
+#+begin_src bash
+ulimit -v 8388608
+code-mode/bin/anvil-skill gate-summary FILE --state-root .lane-tmp/skills
+code-mode/bin/anvil-skill regexp-census FILE --state-root .lane-tmp/skills
+code-mode/bin/anvil-skill definition-callers FILE SYMBOL --state-root .lane-tmp/skills
+#+end_src
+
+The CLI explicitly grants FILE to the same snapshot/confinement supervisor,
+uses a temporary private state directory below the selected lane root, and
+removes it on completion. Successful stdout is the same task JSON as MCP's
+=output=. Failure prints the status envelope and exits nonzero. The CLI needs
+a writable lane state root. The shell wrapper enforces the 8 GiB address cap.
+Do not grant secret-bearing files.
+
+Task results use =complete:true= and include all requested aggregate rows.
+Gate terminal counts are null if no terminal report exists; skipped is a
+separate count, not an inferred UNKNOWN count. PASS is ran minus failed.
+Bytecode comparison counts and distinct disagreement names remain separate
+from gate verdicts. Census groups by corpus/API/route and reports unique
+patterns globally and per group; missing routes stay unknown. Definition
+results contain exact spans and call locations (zero based columns), plus
+textual candidates; dynamic calls remain unknown. No source body is returned.
+JSON emission bypasses Lisp printer length/circular-reference abbreviations.
+The enclosing status/truncated fields still take precedence over complete
+inside an output fragment. Very large results can exceed the hard reply cap.
 
 The GNU runtime profile targets /usr/local Emacs 31.1; confinement fails closed
 if its mounts, namespaces or seccomp cannot be established.
@@ -31,14 +59,14 @@ Send newline-delimited JSON-RPC (stdio stdout contains responses only):
 #+begin_src json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"anvil-code-search","arguments":{"query":"definition-callers","source":true}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"anvil-code-run","arguments":{"skill":"definition-callers","handle":"source","symbol":"sample"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"anvil-code-run","arguments":{"program":"(anvil-api-definition-callers :handle \"source\" :symbol \"sample\")"}}}
 #+end_src
 
 Reuse the returned workspace string explicitly for later calls. Programs are
 single Elisp expressions; =progn= groups forms. Use the revision from an explicit
 =source:true= search as =expected_revision= to reject stale programs. Use =output_bytes= (512–16384,
-default 4096) and =deadline= (1–30 seconds). Read =status= and =truncated= before
+default 16384 for skills, 4096 for programs) and =deadline= (1–30 seconds). Read =status= and =truncated= before
 interpreting a result. The UTF-8 cap covers the entire encoded stdio MCP reply. Responses retain
 =status=, =workspace=, =output=, =truncated= and =duration_ms=; redundant revision,
 run ID, output byte count and default/null fields are omitted.

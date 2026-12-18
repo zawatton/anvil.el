@@ -22,17 +22,23 @@
       (error "Code supervisor failed"))
     (let ((json-object-type 'hash-table) (json-false :json-false))
       (json-read-from-string (buffer-string)))))
-(defun anvil-code-mode--run (program &optional workspace expected_revision output_bytes deadline)
+(defun anvil-code-mode--run (&optional program workspace expected_revision output_bytes deadline skill handle symbol)
   "Run PROGRAM in a confined worker.
 MCP Parameters:
-  program - One Elisp expression, at most 32 KiB.
+  program - Optional Elisp expression, at most 32 KiB.
+  skill - gate-summary, regexp-census, or definition-callers; exclusive with program.
+  handle - Granted input handle for skill.
+  symbol - Exact function name for definition-callers.
   workspace - Optional workspace capability.
   expected_revision - Optional API revision guard.
   output_bytes - Entire output cap, 512 to 16384 bytes.
   deadline - Wall deadline, 1 to 30 seconds."
   (anvil-code-mode--call
    "anvil-code-run"
-   (append `((program . ,program))
+   (append (when program `((program . ,program)))
+           (when skill `((skill . ,skill)))
+           (when handle `((handle . ,handle)))
+           (when symbol `((symbol . ,symbol)))
            (when workspace `((workspace . ,workspace)))
            (when expected_revision `((expected_revision . ,expected_revision)))
            (when output_bytes `((output_bytes . ,output_bytes)))
@@ -48,8 +54,7 @@ MCP Parameters:
   "Register the lane-only bootstrap under the matching server id."
   (let* ((json-object-type 'alist) (json-array-type 'list) (json-false :json-false)
          (schemas (json-read-file (expand-file-name "tools.json" anvil-code-mode--directory))))
-    (dolist (tool '(("anvil-code-run" . anvil-code-mode--run)
-                    ("anvil-code-search" . anvil-code-mode--search)))
+    (dolist (tool '(("anvil-code-run" . anvil-code-mode--run)))
       (anvil-server-register-tool
        (anvil-server-encode-handler (cdr tool)) :id (car tool)
        :schema (let ((schema (copy-tree (alist-get 'inputSchema (cl-find (car tool) schemas :key (lambda (s) (alist-get 'name s)) :test #'equal)))))

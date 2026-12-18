@@ -26,10 +26,12 @@ CATALOG = json.loads((HERE / 'api.json').read_text())
 REVISION = hashlib.sha256((HERE/'api.json').read_bytes() + (HERE/'worker.el').read_bytes() + (HERE/'api.el').read_bytes()).hexdigest()
 POLICY = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 TOOLS = [
- {'name':'anvil-code-run','description':'Run bounded Elisp; granted inputs only.',
-  'inputSchema':{'type':'object','properties':{'program':{'type':'string','maxLength':32768},'workspace':{'type':'string'},'expected_revision':{'type':'string'},'output_bytes':{'type':'integer','minimum':512,'maximum':16384},'deadline':{'type':'integer','minimum':1,'maximum':30}},'required':['program'],'additionalProperties':False}},
- {'name':'anvil-code-search','description':'Find skill signatures; source is opt-in.',
-  'inputSchema':{'type':'object','properties':{'query':{'type':'string'},'source':{'type':'boolean'}},'required':['query'],'additionalProperties':False}}]
+ {'name':'anvil-code-run',
+  'description':'One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Complete results include complete:true; unknown counts are null.',
+  'inputSchema':{'type':'object','properties':{'skill':{'type':'string','enum':['gate-summary','regexp-census','definition-callers']},'handle':{'type':'string'},'symbol':{'type':'string'},'program':{'type':'string','maxLength':32768},'workspace':{'type':'string'},'expected_revision':{'type':'string'},'output_bytes':{'type':'integer','minimum':512,'maximum':16384},'deadline':{'type':'integer','minimum':1,'maximum':30}},'additionalProperties':False}}]
+
+class RequestError(ValueError):
+    """Static, safe-to-export correction for malformed task requests."""
 
 def encode(x):
     return json.dumps(x, ensure_ascii=False, separators=(',', ':'))
@@ -133,9 +135,21 @@ class Server:
                 hits.append(e)
         return hits[:20]
 
-    def run(self, program, workspace=None, expected_revision=None, output_bytes=4096, deadline=30):
+    def run(self, program=None, workspace=None, expected_revision=None, output_bytes=None, deadline=30,
+            skill=None, handle=None, symbol=None):
+        if skill is not None:
+            if program is not None or skill not in {'gate-summary','regexp-census','definition-callers'}:
+                raise RequestError('Choose skill or program. Skills: gate-summary, regexp-census, definition-callers.')
+            if not isinstance(handle,str) or not re.fullmatch('[A-Za-z0-9_-]+',handle):
+                raise RequestError('Pass handle matching a configured input grant.')
+            if skill == 'definition-callers' and not isinstance(symbol,str):
+                raise RequestError('definition-callers needs symbol: exact Lisp function name.')
+            program='(anvil-task-run '+ ' '.join(json.dumps(v,ensure_ascii=False) if v is not None else 'nil' for v in (skill,handle,symbol))+')'
+        elif handle is not None or symbol is not None:
+            raise RequestError('Pass skill with handle, or program alone.')
+        output_bytes = output_bytes if output_bytes is not None else (16384 if skill else 4096)
         if not isinstance(program,str) or len(program.encode())>32768:
-            raise ValueError('program limit')
+            raise RequestError('Pass one Elisp program (at most 32768 bytes), or skill and handle.')
         if type(output_bytes) is not int or not 512<=output_bytes<=16384 or type(deadline) is not int or not 1<=deadline<=30:
             raise ValueError('invalid limits')
         if expected_revision and expected_revision != REVISION:
@@ -276,6 +290,19 @@ class Server:
             envelope['output']=envelope['output'][:max(0,len(envelope['output'])-128)]
             envelope['truncated']=True
         if envelope['truncated'] and envelope['status']=='ok': envelope['status']='output-truncated'
+        if status != 'ok' or envelope['truncated']:
+            # Fixed guidance never echoes worker input, stderr, or host paths.
+            envelope['next'] = {
+                'worker-error':'Use skill and handle for built-in summaries; otherwise fix the single Elisp expression.',
+                'policy-denied':'Ask the owner to check the configured export grant and immutable input snapshot.',
+                'confinement-unavailable':'Ask the owner to check bubblewrap, seccomp and the runtime; do not retry the program.',
+                'timeout':'Reduce the program work; built-in summaries accept deadline up to 30 seconds.',
+            }.get(status,'Inspect status; do not treat this output as a complete result.')
+            if envelope['truncated']:
+                envelope['next']='Output incomplete. Increase output_bytes to 16384, or aggregate/filter the program result.'
+            while len(encode(envelope).encode()) > cap and envelope['output']:
+                envelope['output']=envelope['output'][:-128]
+                envelope['truncated']=True
         return envelope
 
     def call(self,name,args):
@@ -318,12 +345,14 @@ def main():
             else: raise ValueError('unsupported method')
             response={'jsonrpc':'2.0','id':rid,'result':result}
             if method=='tools/call' and params['name']=='anvil-code-run':
-                cap=params.get('arguments',{}).get('output_bytes',4096)
+                cap=params.get('arguments',{}).get('output_bytes',16384 if params.get('arguments',{}).get('skill') else 4096)
                 while len(encode(response).encode())>cap and value.get('output'):
                     value['output']=value['output'][:-64]
                     value['truncated']=True
                     value['status']='output-truncated'
                     result['content'][0]['text']=encode(value)
+        except RequestError as exc:
+            response={'jsonrpc':'2.0','id':request.get('id'),'error':{'code':-32602,'message':str(exc)}}
         except (ValueError,TypeError,KeyError):
             response={'jsonrpc':'2.0','id':None,'error':{'code':-32602,'message':'Invalid request'}}
         print(encode(response),flush=True)

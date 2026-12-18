@@ -17,6 +17,45 @@ class SupervisorTest(unittest.TestCase):
             runtime=json.loads(Path(os.environ['CODE_MODE_NELISP_CONFIG']).read_text())
             self.config.update({k:runtime[k] for k in ('backend','nelisp_binary','nelisp_dump')})
         self.server=cm.Server(self.config)
+    def grant(self, handle, text):
+        path=self.root/handle
+        path.write_text(text)
+        self.server=cm.Server({'state_root':str(self.root.resolve()),
+                              'inputs':{handle:{'path':str(path.resolve()),'export':True}}})
+        return path
+    def test_task_gate_complete(self):
+        self.grant('logs', '=== ert ===\n   FAILED  3/4 bad/test (0.1 sec)\n   FAILED  bad/test\ngate report: done (ran 4, failed 1, skipped 2)\n=== compare ===\nagreed=226\nparity-failures=3\nstandalone-failures=77\ndisagreements=2\n("/runtime/subr.el" global-set-key ("x") "nil" "t")\n("/runtime/subr.el" global-set-key ("y") "nil" "t")\n=== partial ===\nPASS started\n')
+        r=self.server.run(skill='gate-summary',handle='logs')
+        self.assertEqual(r['status'],'ok');self.assertFalse(r['truncated'])
+        v=json.loads(r['output']);self.assertTrue(v['complete'])
+        ert,comparison,partial=v['suites']
+        self.assertEqual([ert[k] for k in ['pass','fail','skipped']],[3,1,2])
+        self.assertEqual(ert['failing_names'],['bad/test'])
+        self.assertIsNone(comparison['pass']);self.assertIsNone(partial['fail'])
+        self.assertEqual(comparison['comparison'],{'agreed':226,'parity-failures':3,'standalone-failures':77,'disagreements':2})
+        self.assertEqual(comparison['disagreement_names'],['global-set-key'])
+    def test_task_census_all_groups(self):
+        events=[['corpus'+str(i),'api','rx'+str(i%3),'native'] for i in range(25)]
+        events.append(['corpus0','api','rx0'])
+        self.grant('events',json.dumps(events))
+        r=self.server.run(skill='regexp-census',handle='events')
+        v=json.loads(r['output'])
+        self.assertEqual(v['events'],26);self.assertEqual(v['unique_patterns'],3)
+        self.assertFalse(v['route_complete']);self.assertEqual(v['group_count'],26)
+        self.assertEqual(sum(row[3] for row in v['groups']),26)
+        self.assertFalse(r['truncated'])
+    def test_task_validation(self):
+        for kwargs in [dict(skill='bad',handle='x'),dict(skill='gate-summary'),
+                       dict(skill='definition-callers',handle='x'),
+                       dict(program='1',skill='gate-summary',handle='x')]:
+            with self.assertRaises(cm.RequestError): self.server.run(**kwargs)
+    def test_task_cli_matches_mcp(self):
+        path=self.grant('source','(defun sample () 1)\n(sample)\n')
+        expected=self.server.run(skill='definition-callers',handle='source',symbol='sample')
+        r=subprocess.run([str(cm.HERE/'bin/anvil-skill'),'definition-callers',str(path.resolve()),'sample',
+                          '--state-root',str(self.root/'cli')],text=True,capture_output=True,timeout=30)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertEqual(json.loads(r.stdout),json.loads(expected['output']))
     def test_privacy_grant(self):
         self.server.config['inputs']={'secret':{'path':'/etc/passwd','export':False}}
         r=self.server.run('"c2VjcmV0"')
