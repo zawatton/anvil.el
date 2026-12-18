@@ -13,6 +13,9 @@ class SupervisorTest(unittest.TestCase):
         self.root=Path('.lane-tmp')/('supervisor-'+os.urandom(8).hex())
         self.root.mkdir(mode=0o700)
         self.config={'state_root':str(self.root.resolve()),'inputs':{}}
+        if os.environ.get('CODE_MODE_NELISP_CONFIG'):
+            runtime=json.loads(Path(os.environ['CODE_MODE_NELISP_CONFIG']).read_text())
+            self.config.update({k:runtime[k] for k in ('backend','nelisp_binary','nelisp_dump')})
         self.server=cm.Server(self.config)
     def test_privacy_grant(self):
         self.server.config['inputs']={'secret':{'path':'/etc/passwd','export':False}}
@@ -46,6 +49,22 @@ class SupervisorTest(unittest.TestCase):
         r=self.server.run('1'); ws=self.root/r['workspace']
         os.utime(ws,(0,0)); self.server.prune()
         self.assertFalse(ws.exists())
+    def test_short_discovery(self):
+        hits=self.server.discover('gate-summary')
+        self.assertEqual(hits,[dict(name='gate-summary',call='(anvil-api-gate-summary :handle STRING)')])
+        full=self.server.discover('gate-summary',source=True)[0]
+        self.assertIn('source',full)
+        self.assertEqual(full['revision'],cm.REVISION)
+    def test_compact_envelope(self):
+        # A NeLisp-only lane must not need GNU Emacs on PATH.
+        with patch.object(cm.shutil,'which',return_value=None) if self.config.get('backend')=='nelisp' else patch.dict(os.environ,{}):
+            result=self.server.run('(+ 2 3)')
+        self.assertEqual(result['status'],'ok')
+        self.assertEqual(result['output'],'5')
+        self.assertFalse(result['truncated'])
+        self.assertEqual(set(result),{'status','workspace','output','truncated','duration_ms'})
+    def test_timeout(self):
+        self.assertEqual(self.server.run('(while t)',deadline=1)['status'],'timeout')
     def test_generated_schemas(self):
         self.assertEqual(json.loads((cm.HERE/'tools.json').read_text()),cm.TOOLS)
 if __name__=='__main__':unittest.main()

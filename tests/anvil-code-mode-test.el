@@ -38,7 +38,7 @@
 (ert-deftest code-mode-cycle ()
   (should (equal (gethash "status" (code-test-run "(let ((x (list 1))) (setcdr x x) x)")) "ok")))
 (ert-deftest code-mode-path-escape ()
-  (should (equal (gethash "output" (code-test-run "(file-exists-p \"/home/user/.emacs.d/init.el\")")) "nil"))
+  (should (equal (gethash "output" (code-test-run (format "(file-exists-p %S)" (expand-file-name "~/.emacs.d/init.el")))) "nil"))
   (should (equal (gethash "status" (code-test-run "(anvil-code-input \"../request.json\")")) "worker-error")))
 (ert-deftest code-mode-network-and-process ()
   (should (equal (gethash "status" (code-test-run "(make-network-process :name \"escape\" :host \"1.1.1.1\" :service 80)")) "worker-error"))

@@ -1,7 +1,7 @@
 [
   {
     "name": "anvil-code-run",
-    "description": "Run bounded Elisp in an isolated read-only input worker.",
+    "description": "Run bounded Elisp; granted inputs only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -34,7 +34,7 @@
   },
   {
     "name": "anvil-code-search",
-    "description": "Find API/skills; fetch source only when needed.",
+    "description": "Find skill signatures; source is opt-in.",
     "inputSchema": {
       "type": "object",
       "properties": {

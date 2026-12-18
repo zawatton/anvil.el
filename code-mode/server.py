@@ -26,9 +26,9 @@ CATALOG = json.loads((HERE / 'api.json').read_text())
 REVISION = hashlib.sha256((HERE/'api.json').read_bytes() + (HERE/'worker.el').read_bytes() + (HERE/'api.el').read_bytes()).hexdigest()
 POLICY = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 TOOLS = [
- {'name':'anvil-code-run','description':'Run bounded Elisp in an isolated read-only input worker.',
+ {'name':'anvil-code-run','description':'Run bounded Elisp; granted inputs only.',
   'inputSchema':{'type':'object','properties':{'program':{'type':'string','maxLength':32768},'workspace':{'type':'string'},'expected_revision':{'type':'string'},'output_bytes':{'type':'integer','minimum':512,'maximum':16384},'deadline':{'type':'integer','minimum':1,'maximum':30}},'required':['program'],'additionalProperties':False}},
- {'name':'anvil-code-search','description':'Find API/skills; fetch source only when needed.',
+ {'name':'anvil-code-search','description':'Find skill signatures; source is opt-in.',
   'inputSchema':{'type':'object','properties':{'query':{'type':'string'},'source':{'type':'boolean'}},'required':['query'],'additionalProperties':False}}]
 
 def encode(x):
@@ -88,6 +88,8 @@ def disk_budget(path):
 class Server:
     def __init__(self, config):
         self.config = config
+        if config.get('backend', 'emacs') not in ('emacs', 'nelisp'):
+            raise ValueError('unknown backend')
         self.root = Path(config['state_root']).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.root.is_symlink() or self.root.stat().st_mode & 0o077:
@@ -122,10 +124,11 @@ class Server:
         hits=[]
         for entry in CATALOG:
             if query.lower() in encode(entry).lower():
-                e=dict(entry,uri='anvil-code://'+REVISION+'/'+entry['name'],revision=REVISION)
+                e=dict(name=entry['name'],call=entry['signature'])
                 if source:
                     # Phase 1's three helpers share one small source module.
                     e['source']=(HERE/'worker.el').read_text().split('(defun anvil-code-main')[0]
+                    e['revision']=REVISION
                     e['source_sha256']=hashlib.sha256(e['source'].encode()).hexdigest()
                 hits.append(e)
         return hits[:20]
@@ -190,7 +193,7 @@ class Server:
                 if hashlib.sha256((inputs/handle).read_bytes()).hexdigest()!=self.input_hashes.get(handle):
                     raise ValueError('input changed; restart server')
             fd=seccomp()
-            emacs=Path(shutil.which('emacs')).resolve()
+            emacs=Path(shutil.which('emacs') or '/unavailable-emacs').resolve()
             cmd=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
                  '--setenv','EMACSNATIVELOADPATH','/usr/local/lib/emacs/31.1/native-lisp',
                  '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
@@ -205,6 +208,23 @@ class Server:
                  '--ro-bind',str(req),'/request.json','--ro-bind',str(inputs),'/inputs',
                  '--bind',str(scratch),'/workspace','--chdir','/workspace',
                  '--dev','/dev','--proc','/proc','--seccomp',str(fd),str(emacs),'-Q','--batch','-l','/worker.el']
+            if self.config.get('backend')=='nelisp':
+                binary=Path(self.config['nelisp_binary']).resolve(strict=True)
+                dump=Path(self.config['nelisp_dump']).resolve(strict=True)
+                # Only the executable and dump enter the runtime profile, never
+                # the owner checkout. Keep the dump's executable-relative layout.
+                cmd=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
+                     '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
+                     '--ro-bind','/usr/lib','/usr/lib','--symlink','usr/lib','/lib',
+                     '--ro-bind','/usr/lib64','/usr/lib64','--symlink','usr/lib64','/lib64',
+                     '--ro-bind',str(binary),'/runtime/target/nelisp',
+                     '--ro-bind',str(dump),'/runtime/build/nemacs-runtime.dump',
+                     '--ro-bind',str(HERE/'worker.el'),'/worker.el',
+                     '--ro-bind',str(HERE/'api.el'),'/api.el',
+                     '--ro-bind',str(req),'/request.json','--ro-bind',str(inputs),'/inputs',
+                     '--bind',str(scratch),'/workspace','--chdir','/workspace',
+                     '--dev','/dev','--proc','/proc','--seccomp',str(fd),
+                     '/runtime/target/nelisp','-Q','--batch','-l','/worker.el']
             def limits():
                 resource.setrlimit(resource.RLIMIT_AS,(8388608*1024,)*2)
                 resource.setrlimit(resource.RLIMIT_CPU,(10,10))
@@ -250,12 +270,10 @@ class Server:
         finally:
             if fd is not None: os.close(fd)
         # Errors never reflect program/input/stderr. Entire JSON envelope is bounded.
-        envelope=dict(status=status,workspace=ws.name,run=run,api_revision=REVISION,
-                      output=output,output_bytes=len(output.encode()),truncated=truncated,
-                      omitted_bytes=None,duration_ms=round((time.monotonic()-start)*1000),artifact=None)
+        envelope=dict(status=status,workspace=ws.name,output=output,truncated=truncated,
+                      duration_ms=round((time.monotonic()-start)*1000))
         while len(encode(envelope).encode())>cap:
             envelope['output']=envelope['output'][:max(0,len(envelope['output'])-128)]
-            envelope['output_bytes']=len(envelope['output'].encode())
             envelope['truncated']=True
         if envelope['truncated'] and envelope['status']=='ok': envelope['status']='output-truncated'
         return envelope
@@ -291,7 +309,7 @@ def main():
             if rid is None: continue
             if len(str(rid))>40: raise ValueError('id limit')
             if method=='initialize':
-                result={'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':args.server_id,'version':REVISION}}
+                result={'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':args.server_id,'version':'1'}}
             elif method=='tools/list': result={'tools':TOOLS}
             elif method=='tools/call':
                 params=request['params']; value=server.call(params['name'],params.get('arguments',{}))
@@ -303,7 +321,6 @@ def main():
                 cap=params.get('arguments',{}).get('output_bytes',4096)
                 while len(encode(response).encode())>cap and value.get('output'):
                     value['output']=value['output'][:-64]
-                    value['output_bytes']=len(value['output'].encode())
                     value['truncated']=True
                     value['status']='output-truncated'
                     result['content'][0]['text']=encode(value)
