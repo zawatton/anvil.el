@@ -1,0 +1,68 @@
+{
+  "method": "actual MCP stdio code-run and fresh direct dispatcher replay",
+  "tokenizer": "o200k_base",
+  "rows": {
+    "a": {
+      "direct_tokens": 1119,
+      "warm_tokens": 253,
+      "cold_tokens": 3006,
+      "warm_reduction": 77.390527256479,
+      "cold_reduction": -168.63270777479892,
+      "cold_p95": 0.699,
+      "warm_p95": 0.596,
+      "direct_p95": 0.5745058059692383,
+      "optimized_direct_tokens": 129,
+      "optimized_direct_p95": 0.1960432529449463,
+      "latency_pass": true
+    },
+    "b": {
+      "direct_tokens": 680576,
+      "warm_tokens": 369,
+      "cold_tokens": 3090,
+      "warm_reduction": 99.94578122061313,
+      "cold_reduction": 99.5459728230205,
+      "cold_p95": 0.144,
+      "warm_p95": 0.147,
+      "direct_p95": 11.319186925888062,
+      "optimized_direct_tokens": 214,
+      "optimized_direct_p95": 0.050984859466552734,
+      "latency_pass": true
+    },
+    "c": {
+      "direct_tokens": 107805,
+      "warm_tokens": 289,
+      "cold_tokens": 3030,
+      "warm_reduction": 99.73192338017716,
+      "cold_reduction": 97.18936969528315,
+      "cold_p95": 0.146,
+      "warm_p95": 0.254,
+      "direct_p95": 0.5356638431549072,
+      "optimized_direct_tokens": 158,
+      "optimized_direct_p95": 0.0436859130859375,
+      "latency_pass": true
+    }
+  },
+  "oracle_exit": 0,
+  "oracle_a": "exact spans and callers matched independent lexical scanner",
+  "oracle_b": "all suite names/verdicts/counts matched independent parser",
+  "oracle_c": "all retained per-pattern/input/API/route rows and hash matched trace oracle",
+  "route_coverage": "GNU frozen traces only; NeLisp runtime native/fallback not measured",
+  "optimized_control": "warm preinstalled same helpers through one emacs-eval; no confinement; lower-bound tokens",
+  "model_latency": "not measured",
+  "native_host_control": "unavailable: no native-host execution session exposed; open",
+  "engine_route": "frozen GNU events lack NeLisp route labels: open",
+  "acceptance": "OPEN",
+  "tests": {
+    "ert": 17,
+    "supervisor": 8,
+    "memory_limit_kib": 8388608,
+    "cpu": 13
+  },
+  "open": [
+    "task a: warm and cold request+response token reduction below 80%",
+    "No real NeLisp native/fallback trace available; explicit-route fixture passes but is not runtime evidence",
+    "Codex native-host control unavailable in this execution context",
+    "Worker startup separately uninstrumented; cold total duration is its measured upper bound",
+    "No model inference latency measured"
+  ]
+}

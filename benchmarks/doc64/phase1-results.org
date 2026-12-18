@@ -1,0 +1,62 @@
+#+title: Doc 64 Phase 1 実装・実測記録
+
+Phase 1 は OPEN。task a の token 条件は未達。実 NeLisp route と Codex
+native-host 対照は未検証であり、fixture や推定値で合格に置き換えていない。
+
+* 実測 token（o200k_base）
+
+JSON-RPC request と response の両方を実際に tokenizer に通した。
+code-mode は stdio server から隔離バッチ Emacs を実行した結果であり投影ではない。
+cold は initialize、tools/list、対象 skill の検索・ソース取得、run を含む。
+warm は上記取得済みで、明示 workspace を使う run のみ。各行独立の cold
+セッションとして bootstrap を課金した。最適化 direct は同じ helper を事前搭載した
+信頼済みバッチ内の単一 emacs-eval（warm の楽観的な下限対照）。隔離は持たない。
+
+| task | frozen direct | cold | warm | cold 削減 | warm 削減 | optimized direct |
+|------+---------------+------+------+-----------+-----------+------------------|
+| a | 1119 | 3006 | 253 | -168.63% | 77.39% | 129 |
+| b | 680576 | 3090 | 369 | 99.55% | 99.95% | 214 |
+| c | 107805 | 3030 | 289 | 97.19% | 99.73% | 158 |
+
+全 109 direct 呼出を再実行し、各 task の処理時間を 5 replay で測定。
+code-mode も各 task で fresh workspace 5 回、再利用 workspace 5 回を同一 CPU 13
+で実行。後続の supervisor 修正では入力不変の direct 対照を再実行せず、実行 path
+のみ再測定した。raw JSON-RPC は .lane-tmp/code-mode/final/traffic.json、
+初回の対照と最適化対照は direct.json / optimized.json にある。ローカル raw は
+入力の保持方針に従い commit しない。初回 direct 5 回の各回 trace は最終回で上書き
+されているが、集計 p95 は保持した。execute.py は以後 direct-all.json も保存する。
+
+* 遅延（p95、ms）
+
+| task | direct | cold run total | warm run total | optimized direct |
+|------+--------+----------------+----------------+------------------|
+| a | 574.5 | 699.0 | 596.0 | 196.0 |
+| b | 11319.2 | 144.0 | 147.0 | 51.0 |
+| c | 535.7 | 146.0 | 254.0 | 43.7 |
+
+n=5 の p95 は最大値。凍結 direct 基準の a <= direct+100ms、b/c <=1.2倍を
+満たす。最適化 direct と比べると超過する。cold の全処理時間は 2 秒未満なので
+worker startup の上界も 2 秒未満だが、startup 単独の instrument は未実装。
+MVP 全 run は 30 秒以内。モデル推論を呼ばず、モデル往復時間は未測定。
+MCP 往復は cold 4 回（initialize/list/search/run）、warm 1 回。
+
+* 正しさと失敗系
+
+a の定義行・構文呼出位置は文字列・コメントを除外する独立 lexical scanner と一致。
+b は独立 Python parser と全 suite 名・判定・件数が一致。重複終端・部分ログ・
+終端欠落は ERT fixture でも確認。c は trace oracle と保持 JSON の全 pattern/input/
+API/route 件数および SHA256 が一致した。749 件の凍結 GNU trace には route がなく
+unknown と明示する。native/fallback の 4 列 adapter は fixture のみ検証した。
+実際の NeLisp producer との照合は OPEN。全 gate を実行する trace は採っていない。
+
+ERT 17/17、Python supervisor 8/8。有限/無限 loop、メモリ要求過大、出力超過、
+Unicode 境界、循環値、path escape、symlink、network/process 拒否、環境秘密、
+export 拒否、fail-closed、stale handle/API、busy、失効、TTL、中断後 checkpoint、
+artifact bounded read、schema 整合を確認。ulimit -v 8388608、CPU 13 を使用。
+監視式 disk quota は kernel quota ではなく、監視間隔内の短い超過余地がある。
+
+新規・変更 native word はゼロ。通常 Lisp のみ。NeLisp gate target、reader、GC、
+compiler を変更していないため mutation gate・parity・全 integration は実行していない。
+指定 memguard.md は現在環境に存在せず、読めなかった。
+
+試行手順: code-mode/README.org。commit 制約と論理的分割: code-mode/COMMIT-PLAN.org。
