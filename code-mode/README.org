@@ -1,0 +1,112 @@
+#+title: Doc 64 Phase 1 lane prototype
+
+This is an opt-in Linux batch-Emacs compatibility backend, not a Phase 1
+acceptance declaration. See benchmarks/doc64/phase1-report.json and
+benchmarks/doc64/phase1-results.org for measured failures and missing evidence.
+No live daemon, editor installation or client configuration is required.
+
+* Try from a lane
+
+Run from this worktree (or replace the absolute REPO value with a new lane).
+Python 3, bubblewrap, libseccomp and GNU Emacs are required. The current runtime
+mount profile targets the /usr/local Emacs 31.1 layout used by this lane; other
+layouts need an explicitly reviewed runtime profile. It fails closed if the
+mounts, namespaces or seccomp cannot be established.
+
+#+begin_src bash
+REPO=/path/to/anvil.el   # this checkout
+cd "$REPO"
+mkdir -p .lane-tmp/code-mode-demo/state
+chmod 700 .lane-tmp/code-mode-demo/state
+python3 - <<'PY'
+import json
+from pathlib import Path
+root=Path('.lane-tmp/code-mode-demo').resolve()
+(root/'config.json').write_text(json.dumps({
+    'state_root':str(root/'state'),
+    'inputs':{'source':{'path':str(Path('tests/fixtures/code-mode/source.el').resolve()),
+                        'export':True}}}))
+PY
+ulimit -v 8388608
+# First sample /proc/stat twice and choose an idle CPU among 10,12,13,14.
+# CPU 13 was idle for the recorded run; do not assume it is still idle.
+taskset -c 13 python3 code-mode/server.py \
+  --server-id anvil-code-mode --config "$REPO/.lane-tmp/code-mode-demo/config.json"
+#+end_src
+
+Send newline-delimited JSON-RPC (stdio stdout contains responses only):
+
+#+begin_src json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"anvil-code-search","arguments":{"query":"definition-callers","source":true}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"anvil-code-run","arguments":{"program":"(anvil-api-definition-callers :handle \"source\" :symbol \"sample\")"}}}
+#+end_src
+
+Reuse the returned workspace string explicitly for later calls. Programs are
+single Elisp expressions; =progn= groups forms. Set =expected_revision= to the
+returned API revision to reject stale programs. Use =output_bytes= (512–16384,
+default 4096) and =deadline= (1–30 seconds). Read =status= and =truncated= before
+interpreting a result. The UTF-8 cap covers the entire encoded stdio MCP reply.
+
+If a lane has its own Emacs MCP transport instead, load anvil-code-mode.el,
+set =anvil-code-mode-config= to the absolute config path, then call
+=anvil-code-mode-enable=. Its transport must use =--server-id anvil-code-mode=.
+The Python stdio launcher is the measured/reference path; it requires no
+Emacs daemon. Do not add it to ~/.codex or ~/.claude for this experiment.
+
+* Input and persistence policy
+
+The owner-created config is the permission boundary: every granted input must
+be explicitly marked =export: true=. Only grant data which may be disclosed in
+full, including encoded forms. The supervisor rejects missing export grants,
+symlink leaf inputs, nonregular files, oversized files and changed snapshots.
+It opens resolved directory components with NOFOLLOW and copies immutable
+snapshots. A worker cannot select additional host paths. No home directory,
+SSH agents, credentials, live broker sockets or network are exposed.
+
+The worker has one writable workspace root. Namespace isolation, dropped
+capabilities and seccomp deny socket creation and fork/clone. CPU is limited
+to 10 seconds, virtual memory to 8 GiB, each file to 1 MiB; an external wall
+watchdog kills/reaps the process group. A monitored workspace quota is 256 MiB
+and 4096 directory entries. This is not a filesystem quota: a short overshoot
+between monitor samples is possible. Do not use this prototype for hostile
+multi-tenant hosting. Programs execute arbitrary Lisp inside the sandbox.
+
+Workspaces are private (0700), bound to config/input/API/policy hashes, and
+expire after 24 hours idle. There is no automatic helper loading from saved
+data. =anvil-code-checkpoint= / =anvil-code-restore= save bounded JSON with an
+atomic rename. An interrupted run must be explicitly restarted; prior code is
+never automatically replayed. Use =--revoke WORKSPACE= to invalidate and delete
+an idle workspace and =--prune= to delete expired idle workspaces. Run prune
+from the owner lane; no recurring job is installed.
+
+The regexp skill accepts JSON arrays =[corpus, api, pattern, route]=. Route is
+an explicit trace label, never inferred from elapsed time or API name. Old
+three-column GNU traces return =route_complete: false=. NeLisp producers must
+supply their actual native/fallback event labels; no gate is run by this skill.
+The full census is retained as SHA256.json in workspace/files. Use
+=(anvil-api-artifact-read :sha256 HASH :offset 0 :limit 4096)= in the same
+workspace for a bounded hash-checked read. Do not treat omitted rows as PASS.
+
+* Focused checks and replay
+
+#+begin_src bash
+mkdir -p .lane-tmp/code-mode-check
+ulimit -v 8388608
+TMPDIR="$PWD/.lane-tmp/code-mode-check" taskset -c 13 emacs -Q --batch \
+  --eval '(setq load-prefer-newer t)' -L . -l tests/anvil-code-mode-test.el \
+  -f ert-run-tests-batch-and-exit > .lane-tmp/code-mode-check/ert.log 2>&1
+TMPDIR="$PWD/.lane-tmp/code-mode-check" taskset -c 13 python3 -m unittest \
+  discover -s tests -p test_code_mode_supervisor.py \
+  > .lane-tmp/code-mode-check/python.log 2>&1
+# Requires tiktoken and the original frozen Doc64 inputs/trace in FROZEN.
+# Raw source/log traffic remains under OUT, not in committed evidence.
+PYTHONPATH=.lane-tmp/tokenizer TIKTOKEN_CACHE_DIR=.lane-tmp/tiktoken-cache \
+  taskset -c 13 python3 benchmarks/doc64/execute.py \
+  --frozen .lane-tmp/doc64 --out .lane-tmp/code-mode/final \
+  > .lane-tmp/code-mode-check/replay.log 2>&1
+#+end_src
+
+Regenerate the API/schema files with =python3 code-mode/generate.py=.
+No new native words, compiler changes or NeLisp gate target files are involved.
