@@ -362,3 +362,109 @@ Phase 1 acceptance is conjunctive:
 This design requires no new native word. Prefer ordinary Lisp and the
 general compiler; any later native changes must follow the owner's shared
 helper and differential-reference rules.
+
+* Phase 1b: call-minimal redesign
+
+2026-12-18, codemode4。目的は典型的なcoordinator質問を1回（最大2回）で
+回答し、shellのrg/grepによる絞り込みより実使用tokenを減らすこと。
+全ファイル読取を前提にした旧direct値は実用baselineに使わない。
+
+** 9回の内訳と失敗の原因
+
+入力はowner提供cmtrial/A.log（read-only）。A.logには引数と応答本文が
+ないため、そのsession idに一致する保存済みrollout JSONLで補完した。
+9回はfunctions.exec呼出であり、実際のMCPはrun 7回 + search 1回。
+最初の1回はtool metadata探索。この区別を以降のcall数でも明示する。
+以下のbytesは各exec応答のtext block全体のUTF-8長（envelope/escapingを含む）。
+元のprogramと応答はlane-local old-calls.json/call-audit.jsonへ保存した。
+
+| 回 | 要求 | 応答bytes | 次の呼出が必要になった理由 |
+|----+------+-----------+----------------------------|
+| 1 | tool metadata探索 | 1315 | toolを発見してから本処理 |
+| 2 | 既存gate-summary | 559 | 終端件数のみ。失敗名・比較結果なし |
+| 3 | gate skill source:true | 7652 | 実装を調べ、独自parserを作る |
+| 4 | 冒頭とFAIL/UNKNOWN等の行抽出 | 9834 | Lisp printerの省略記号。truncated:falseでも全行ではない |
+| 5 | suite名、FAILED、終端行 | 2247 | bytecode suiteの比較結果が未取得 |
+| 6 | bytecode末尾の探索 | 234 | worker-error、修正方法なし |
+| 7 | splitしたbytecode末尾12行 | 11936 | 巨大keymap行でoutput-truncated |
+| 8 | bytecode行番号/長さ/先頭200字 | 11953 | 再びoutput-truncated |
+| 9 | 全suiteの集計と相違名抽出 | 3228 | 最終回答可能 |
+
+旧laneのtokens used 37,954はtotal input - cached input + output。
+保存記録では253,417 - 217,909 + 2,446 = 37,954。
+総input+outputは255,863で、CLI表示値と混同しない。
+旧shell arm 28,680に対し1.32倍。wire payloadだけの比較では
+会話再送、探索、失敗、応答解釈の費用を捉えられなかった。
+
+** 決定と実装
+
+公開toolはanvil-code-run一つ。skill/handle（definition-callersはsymbolも）
+またはprogramを受け付ける。短いdescriptionに3 skillの用途を列挙し、
+searchを公開一覧から外す。旧search dispatchとprogram APIは互換用に残す。
+GNU/NeLisp workerの共通task関数を、MCPとbin/anvil-skillの両方から呼ぶ。
+シェル入口は同じsnapshot・export grant・bubblewrap/seccomp・資源制限を使用。
+実装を二つ作らず、MCP schema/context費用の差だけを比較できる形にした。
+
+- gate-summary: 全suiteのPASS/FAIL/skipped、終端verdict、失敗名、
+  比較件数、相違名を最初から返す。終端なしはnull/UNKNOWNとし、
+  agreed/parity-failures/standalone-failures/disagreementsをgate件数に換算しない。
+- regexp-census: 全corpus/API/route集計、全体および各groupのunique pattern数。
+  route欠落はunknownであり、native/fallbackの実行証拠にはしない。
+- definition-callers: 定義span、構文的caller位置、textual候補、dynamic unknown。
+- taskのJSONをprincしてLisp print-lengthや循環参照表記を避ける。
+  complete:trueを返すが、外側のstatus/truncatedを必ず優先する。
+  task既定capは16KiB、programは4KiB。巨大結果は依然上限に達し得る。
+- 不正なtask引数は修正方法付きの静的error、worker失敗は秘密を反映しない
+  next guidanceを返す。workerの生stderrや入力をエラーへ展開しない。
+
+** ライブ受入試験と制限
+
+再現runner: benchmarks/doc64/live_minimal.py。
+元harnessのrun.sh/config.json/gates.logを.lane-tmp/codemode4へコピーし、
+aのsourceはspeed-integ2/scripts/nelisp-standalone-build.elのコピーを使用。
+cは既存Phase 1のGNU regexp corpus（749 events, 57 patterns, route未収録）。
+元のharness・入力は変更していない。全試験modelはgpt-6.1-sol/highを明示。
+CPU10/12/13/14を1秒samplingし、idle率99%の14を選択した。
+全helperはulimit -v 8388608、同時heavyは最大2、host /tmp不使用。
+
+同一質問本文を3 armへ渡し、入口指定だけを変える。shell-onlyは自由な
+rg/grep/script、MCPはskill呼出、shell-skillはbin/anvil-skill。
+全armでworkspace-write（lane state作成に必要）、同一cwd/CPU/env。
+MCP toolはrun単位の-c approval_mode=approve。home設定への登録なし。
+各task/armを1回、任意の2 armのtoken差が20%以内なら該当armを再試行。
+JSONLのusageを保存し、CLI相当のuncached tokenに加え総input/cached/outputも記録。
+call数はcommand_execution/mcp_tool_call等の完了item数で、探索も含める。
+
+| task | shell tokens/calls | MCP tokens/calls | shell-skill tokens/calls | 判定 |
+|------+--------------------+------------------+--------------------------+------|
+| a definition/callers | 未取得 | 未取得 | 未取得 | BLOCKED |
+| b gate bundle | 未取得 | 未取得 | 未取得 | BLOCKED |
+| c regexp census | 未取得 | 未取得 | 未取得 | BLOCKED |
+
+実際にcodex execを起動したが、最初はdisabled serverのtransport設定不足
+（runner修正済み）、次にapp-server初期化がread-only filesystemで失敗。
+同じ試験をrequire_escalatedで申請するとapproval request failedで拒否された。
+モデルturnが開始していないため、0 tokens/0 callsを測定値にしない。
+よって50%目標、a非悪化、live 1〜2 call目標はすべて未検証。
+scripted worker成功をlive acceptance成功とは扱わない。
+
+実行再開例（repo root、同じ入力copyがある場合）:
+#+begin_src bash
+ulimit -v 8388608
+python3 benchmarks/doc64/live_minimal.py --out .lane-tmp/codemode4 --cpu 14 \
+  --codex "$(command -v codex)" \
+  > .lane-tmp/codemode4/live-driver.log 2>&1
+#+end_src
+
+** 限定検証
+
+Python supervisor契約15/15、ERT17/17。taskに関して終端欠落のnull、
+失敗名の重複排除、比較結果分離、20を超える全census group、入力検証、
+CLI/MCP同値を確認。実gate bundleの5 suite、3 suite各5943 PASS/1 FAIL/
+161 skipped、残り2 suiteの比較件数と相違名を単発処理で取得した。
+a copyは定義58448–58464、caller58663:13。cは749 events/57 patterns。
+これらは処理正当性の確認でありライブモデルのtoken費用ではない。
+
+新規・変更native wordはゼロ。一般Lisp task関数を共通workerで再利用する。
+NeLispのgate targetを変更していないのでmutation/parity/全integration gateは
+実行しない。laneの変更範囲に対する上記checksのみ。
