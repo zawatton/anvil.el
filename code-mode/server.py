@@ -7,6 +7,7 @@ import argparse
 import ctypes
 import ctypes.util
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -35,6 +36,37 @@ class RequestError(ValueError):
 
 def encode(x):
     return json.dumps(x, ensure_ascii=False, separators=(',', ':'))
+
+@functools.lru_cache(maxsize=4)
+def nix_closure(emacs):
+    tool=shutil.which('nix-store') or '/nix/var/nix/profiles/default/bin/nix-store'
+    try:
+        done=subprocess.run([tool,'--query','--requisites',str(emacs)],stdin=subprocess.DEVNULL,
+                            capture_output=True,text=True,timeout=20,check=True)
+    except (OSError,subprocess.SubprocessError) as error:
+        raise RuntimeError('nix closure unavailable') from error
+    paths=done.stdout.split()
+    if not paths or any(not p.startswith('/nix/store/') for p in paths):
+        raise RuntimeError('nix closure unavailable')
+    return tuple(paths)
+
+def emacs_runtime(emacs):
+    """Return bwrap arguments exposing only the installation that owns EMACS."""
+    if Path('/nix/store') in emacs.parents:
+        # Expose the package closure, not the whole store: other store paths may
+        # hold the owner's configuration.
+        return [arg for path in nix_closure(emacs) for arg in ('--ro-bind',path,path)]
+    prefix=emacs.parent.parent
+    args=['--ro-bind',str(emacs),str(emacs)]
+    for part in ('share','libexec','lib'):
+        path=prefix/part/'emacs'
+        # /usr/lib is already mounted read-only for the shared libraries.
+        if path.is_dir() and Path('/usr/lib') not in path.parents:
+            args+=['--ro-bind',str(path),str(path)]
+    native=sorted((prefix/'lib'/'emacs').glob('*/native-lisp'))
+    if len(native)==1:
+        args+=['--setenv','EMACSNATIVELOADPATH',str(native[0])]
+    return args
 
 def seccomp():
     """Export a kernel filter: no forks, sockets, ptrace, mount or kernel APIs."""
@@ -219,14 +251,10 @@ class Server:
             fd=seccomp()
             emacs=Path(shutil.which('emacs') or '/unavailable-emacs').resolve()
             cmd=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
-                 '--setenv','EMACSNATIVELOADPATH','/usr/local/lib/emacs/31.1/native-lisp',
                  '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
                  '--ro-bind','/usr/lib','/usr/lib','--symlink','usr/lib','/lib',
                  '--ro-bind','/usr/lib64','/usr/lib64','--symlink','usr/lib64','/lib64',
-                 '--ro-bind',str(emacs),str(emacs),
-                 '--ro-bind','/usr/local/share/emacs','/usr/local/share/emacs',
-                 '--ro-bind','/usr/local/libexec/emacs','/usr/local/libexec/emacs',
-                 '--ro-bind','/usr/local/lib/emacs','/usr/local/lib/emacs',
+                 *emacs_runtime(emacs),
                  '--ro-bind',str(HERE/'worker.el'),'/worker.el',
                  '--ro-bind',str(HERE/'api.el'),'/api.el',
                  '--ro-bind',str(req),'/request.json','--ro-bind',str(inputs),'/inputs',

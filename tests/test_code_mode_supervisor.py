@@ -136,6 +136,25 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(set(result),{'status','workspace','output','truncated','duration_ms'})
     def test_timeout(self):
         self.assertEqual(self.server.run('(while t)',deadline=1)['status'],'timeout')
+    def test_runtime_mounts_follow_installation(self):
+        prefix=(self.root/'prefix').resolve()
+        for d in ('bin','share/emacs','lib/emacs/31.1/native-lisp','share/private'):
+            (prefix/d).mkdir(parents=True)
+        args=cm.emacs_runtime(prefix/'bin/emacs')
+        self.assertEqual([args[i+1] for i,a in enumerate(args) if a=='--ro-bind'],
+                         [str(prefix/'bin/emacs'),str(prefix/'share/emacs'),str(prefix/'lib/emacs')])
+        self.assertEqual(args[-3:],['--setenv','EMACSNATIVELOADPATH',str(prefix/'lib/emacs/31.1/native-lisp')])
+    def test_nix_runtime_exposes_only_the_closure(self):
+        emacs=Path('/nix/store/aaa-emacs/bin/emacs')
+        done=subprocess.CompletedProcess([],0,'/nix/store/aaa-emacs\n/nix/store/bbb-glibc\n','')
+        cm.nix_closure.cache_clear()
+        with patch.object(cm.subprocess,'run',return_value=done):
+            args=cm.emacs_runtime(emacs)
+        self.assertEqual(args[1::3],['/nix/store/aaa-emacs','/nix/store/bbb-glibc'])
+        cm.nix_closure.cache_clear()
+        with patch.object(cm.subprocess,'run',side_effect=OSError):
+            with self.assertRaises(RuntimeError): cm.emacs_runtime(emacs)
+        cm.nix_closure.cache_clear()
     def test_generated_schemas(self):
         self.assertEqual(json.loads((cm.HERE/'tools.json').read_text()),cm.TOOLS)
 if __name__=='__main__':unittest.main()

@@ -51,8 +51,10 @@ JSON emission bypasses Lisp printer length/circular-reference abbreviations.
 The enclosing status/truncated fields still take precedence over complete
 inside an output fragment. Very large results can exceed the hard reply cap.
 
-The GNU runtime profile targets /usr/local Emacs 31.1; confinement fails closed
-if its mounts, namespaces or seccomp cannot be established.
+The GNU runtime profile mounts only the installation that owns the =emacs= on
+PATH: its share, lib and libexec directories, or its package closure under
+/nix/store. Confinement fails closed if its mounts, namespaces or seccomp
+cannot be established.
 
 Send newline-delimited JSON-RPC (stdio stdout contains responses only):
 

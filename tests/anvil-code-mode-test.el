@@ -59,7 +59,7 @@
 (ert-deftest code-mode-network-and-process ()
   (skip-unless code-test-sandbox-p)
   (should (equal (gethash "status" (code-test-run "(make-network-process :name \"escape\" :host \"1.1.1.1\" :service 80)")) "worker-error"))
-  (should (equal (gethash "status" (code-test-run "(call-process \"/usr/local/bin/emacs\")")) "worker-error")))
+  (should (equal (gethash "status" (code-test-run "(call-process (expand-file-name invocation-name invocation-directory))")) "worker-error")))
 (ert-deftest code-mode-privacy-env ()
   (skip-unless code-test-sandbox-p)
   (let ((process-environment (cons "CODE_MODE_SECRET=private-canary" process-environment)))
