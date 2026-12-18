@@ -1,0 +1,35 @@
+[
+  {
+    "name": "definition-callers",
+    "intent": "definition caller search",
+    "description": "Reader definition span and syntactic calls; dynamic calls unknown.",
+    "signature": "(anvil-api-definition-callers :handle STRING :symbol STRING)",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "example": "(anvil-api-definition-callers :handle \"source\" :symbol \"sample\")"
+  },
+  {
+    "name": "gate-summary",
+    "intent": "gate log summary",
+    "description": "Terminal suite verdicts including UNKNOWN for incomplete logs.",
+    "signature": "(anvil-api-gate-summary :handle STRING)",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "example": "(anvil-api-gate-summary :handle \"logs\")"
+  },
+  {
+    "name": "regexp-census",
+    "intent": "regexp census trace",
+    "description": "Group explicit captured events by pattern, input, API and engine route.",
+    "signature": "(anvil-api-regexp-census :handle STRING)",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "example": "(anvil-api-regexp-census :handle \"events\")"
+  }
+]

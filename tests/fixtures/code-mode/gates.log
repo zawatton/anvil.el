@@ -1,0 +1,8 @@
+=== duplicate ===
+gate report: done (ran 3, failed 0, skipped 1)
+gate report: done (ran 3, failed 1, skipped 1)
+=== partial ===
+PASS started
+=== empty ===
+=== complete ===
+gate report: done (ran 2, failed 0, skipped 0)

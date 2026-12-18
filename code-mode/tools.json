@@ -1,0 +1,54 @@
+[
+  {
+    "name": "anvil-code-run",
+    "description": "Run bounded Elisp in an isolated read-only input worker.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": "string",
+          "maxLength": 32768
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "output_bytes": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 16384
+        },
+        "deadline": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "anvil-code-search",
+    "description": "Find API/skills; fetch source only when needed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
