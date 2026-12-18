@@ -100,3 +100,20 @@ Findings:
 - MCP tools need per-tool approval_mode="approve" under codex exec. Without it every call is cancelled.
 
 Phase 1 acceptance therefore stays OPEN. The next phase must be measured against shell-narrowed baselines, and it must cut the number of calls per task. Promising options are a single prebuilt skill call for the common summaries, and returning the final table directly.
+
+* Live three-arm trial after the call-minimal redesign (coordinator, 2026-12-18 13:30)
+
+Runner: benchmarks/doc64/live_minimal.py, with approval_mode="approve" added for anvil-code-run. Model: codex gpt-6.1-sol, reasoning effort high. Raw rows: live-results-2026-12-18.json.
+Total input tokens (cached and uncached), with the number of calls in parentheses:
+
+| task              | shell             | MCP code mode            | shell skill (anvil-skill) |
+|-------------------+-------------------+--------------------------+---------------------------|
+| a defs/callers    | 76,945 (6)        | 51,357 (3), -33%         | 51,709 (4), -33%          |
+| b gate bundle     | 133,100 / 127,045 (8/8) | 51,751 (3), -60%; repeat: 865,440 (47 calls, 618 s) | 87,845 (8), -32% |
+| c regexp census   | 89,364 (8)        | 51,463 (3), -42%         | 34,126 (2), -62%          |
+
+Findings:
+- About 34k input tokens per run are a fixed prompt and context floor. The arms differ only above it.
+- The MCP arm hit the ≤50% target once (b), but its repeat on b looped for 47 calls. It is not stable.
+- The shell-skill arm needs no MCP schema or approval. It was never worse than shell, and it hit the target on c.
+- Verdict: Phase 1b is PARTIAL. The recommended lane integration is the shell-skill CLI (code-mode/bin/anvil-skill), with complete single-shot outputs. MCP code mode stays experimental until its loop behaviour is understood.
