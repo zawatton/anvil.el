@@ -82,3 +82,21 @@ raw evidence: .lane-tmp/code-mode/final、optional NeLisp: .lane-tmp/code-mode/n
 git commitはowner git dirのindex.lockがread-onlyで拒否。whole-file分割は
 code-mode/COMMIT-PLAN.org。概算会話tokenは2万〜2.5万、主に調査tool出力と実装検討。
 正確なusage meterはない。
+
+* Live model lane trial (coordinator, 2026-12-18)
+
+Task: summarise a real 1.86 MB gate bundle into per-suite PASS/FAIL/UNKNOWN counts and failing names.
+Model: codex exec gpt-6.1-sol, reasoning effort high, one run per arm. Token figures are the "tokens used" totals that codex reports.
+
+| arm                                            | tokens used | outcome |
+|------------------------------------------------+-------------+---------|
+| A0 code mode, MCP tool approval not configured | 16,862      | every tool call was cancelled ("interactive approval is unavailable in exec mode") |
+| A  code mode, tools approved, 9 calls          | 37,954      | correct |
+| B  shell only (the model used grep/rg)         | 28,680      | correct |
+
+Findings:
+- The frozen direct baseline (680,576 tokens) assumed whole-file reads. A capable agent in a shell narrows the reads with grep, so the realistic baseline is about 29k tokens.
+- Against that baseline, code mode cost 1.3x more on this task. It made 9 calls, each with its own program and response envelope.
+- MCP tools need per-tool approval_mode="approve" under codex exec. Without it every call is cancelled.
+
+Phase 1 acceptance therefore stays OPEN. The next phase must be measured against shell-narrowed baselines, and it must cut the number of calls per task. Promising options are a single prebuilt skill call for the common summaries, and returning the final table directly.
