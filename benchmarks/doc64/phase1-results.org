@@ -206,3 +206,16 @@ hard AS上限が無制限の親シェルで実行する。CPU 10のアイドル�
 
 git addも共有Git管理領域の index.lock が read-only のため失敗。
 コミット計画は code-mode/CODEMODE5-COMMIT-PLAN.org。push・グローバル登録は実施していない。
+
+* Live reruns after the id:null fix (coordinator, 2026-12-18 18:12)
+
+Task b (gate bundle), MCP arm, 3 runs. Raw rows: live-results-2026-12-18b.json.
+
+| run | calls (MCP calls) | input tokens | seconds | answer |
+|-----+-------------------+--------------+---------+---------|
+| 1   | 3 (1)             | 52,001       | 19.1    | correct |
+| 2   | 3 (1)             | 54,180       | 26.0    | correct |
+| 3   | 3 (1)             | 52,001       | 21.1    | correct |
+
+The shell-only arm used 127,045-133,100 input tokens on the same task, so MCP code mode is now -59% to -61%, and stable over three runs.
+Verdict for task b: PASS against the ≤50% target. Tasks a and c still need repeated runs.
