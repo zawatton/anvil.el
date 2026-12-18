@@ -1,0 +1,214 @@
+{
+  "method": "local real MCP JSON-RPC dispatcher; code mode projected",
+  "tokenizer": "o200k_base",
+  "tokenizer_version": "0.14.0",
+  "source": {
+    "name": "nelisp-standalone-build.el",
+    "bytes": 4802504,
+    "lines": 82922,
+    "sha256": "3536e8dcc8a21260194aff46aa25d3913c5724a77ffd412cdde06d6c2ecf8e12"
+  },
+  "logs": [
+    {
+      "name": "full-test.log",
+      "bytes": 520689,
+      "lines": 6441,
+      "sha256": "4718fb605073b7f1e4bcd8d199b83ae436d12daa62b07fcf698397efd830efc6"
+    },
+    {
+      "name": "full-test-A.log",
+      "bytes": 520690,
+      "lines": 6441,
+      "sha256": "e13b491b7663c0159b00eb54d01fca564811c138a802a48400c82d95e6c76dab"
+    },
+    {
+      "name": "full-test-B.log",
+      "bytes": 520656,
+      "lines": 6440,
+      "sha256": "6241411729db518754db8c6c826b487153c5a357a62857807c5bc0216d19cabd"
+    },
+    {
+      "name": "bytecode-p1-integration-0924m-run.log",
+      "bytes": 147535,
+      "lines": 66,
+      "sha256": "3a1495263d94cc38deb60b66def9f76e9b83b29a40b041f833b3de80123c644b"
+    },
+    {
+      "name": "bytecode-p1-integration-0924j-run.log",
+      "bytes": 147535,
+      "lines": 66,
+      "sha256": "5e96d3bdaa450769fcfbf4c59389b5d02d3128923cd0678761cf07608a2ed84a"
+    }
+  ],
+  "bundle": {
+    "name": "gate-bundle.log",
+    "bytes": 1857272,
+    "lines": 19464,
+    "sha256": "6b2cb8cce04fdf10bf7279592327812f412e17362b9abf6453aec9da291bda69"
+  },
+  "corpus_events": 749,
+  "rows": {
+    "a": {
+      "calls": 3,
+      "request": {
+        "bytes": 947,
+        "tokens": 341
+      },
+      "response": {
+        "bytes": 2596,
+        "tokens": 778
+      },
+      "direct": {
+        "bytes": 3543,
+        "tokens": 1119
+      },
+      "projected": {
+        "bytes": 633,
+        "tokens": 198
+      },
+      "reduction_percent": 82.31,
+      "handler_seconds": 0.4481241703033447,
+      "result": {
+        "symbol": "nelisp-standalone--regexp-bytecode-src",
+        "definition": [
+          58448,
+          58468
+        ],
+        "textual_reference_lines": [
+          58663
+        ]
+      }
+    },
+    "b": {
+      "calls": 98,
+      "request": {
+        "bytes": 21889,
+        "tokens": 7051
+      },
+      "response": {
+        "bytes": 1947917,
+        "tokens": 673525
+      },
+      "direct": {
+        "bytes": 1969806,
+        "tokens": 680576
+      },
+      "projected": {
+        "bytes": 1001,
+        "tokens": 323
+      },
+      "reduction_percent": 99.95,
+      "handler_seconds": 11.213197708129883,
+      "result": {
+        "rows": [
+          {
+            "suite": "full-test.log",
+            "verdict": "FAIL",
+            "ran": 5944,
+            "failed": 1,
+            "skipped": 161
+          },
+          {
+            "suite": "full-test-A.log",
+            "verdict": "FAIL",
+            "ran": 5944,
+            "failed": 1,
+            "skipped": 161
+          },
+          {
+            "suite": "full-test-B.log",
+            "verdict": "FAIL",
+            "ran": 5944,
+            "failed": 1,
+            "skipped": 161
+          },
+          {
+            "suite": "bytecode-p1-integration-0924m-run.log",
+            "verdict": "UNKNOWN",
+            "reason": "no recognized terminal gate report"
+          },
+          {
+            "suite": "bytecode-p1-integration-0924j-run.log",
+            "verdict": "UNKNOWN",
+            "reason": "no recognized terminal gate report"
+          }
+        ]
+      }
+    },
+    "c": {
+      "calls": 8,
+      "request": {
+        "bytes": 1774,
+        "tokens": 568
+      },
+      "response": {
+        "bytes": 300915,
+        "tokens": 107237
+      },
+      "direct": {
+        "bytes": 302689,
+        "tokens": 107805
+      },
+      "projected": {
+        "bytes": 1179,
+        "tokens": 378
+      },
+      "reduction_percent": 99.65,
+      "handler_seconds": 0.2708463668823242,
+      "result": {
+        "events": 749,
+        "unique_patterns": 57,
+        "paths": [
+          {
+            "corpus": "emacs-lisp-mode",
+            "api": "looking-at",
+            "calls": 24
+          },
+          {
+            "corpus": "emacs-lisp-mode",
+            "api": "re-search-forward",
+            "calls": 136
+          },
+          {
+            "corpus": "emacs-lisp-mode",
+            "api": "string-match",
+            "calls": 4
+          },
+          {
+            "corpus": "python-mode",
+            "api": "re-search-forward",
+            "calls": 304
+          },
+          {
+            "corpus": "python-mode",
+            "api": "string-match",
+            "calls": 22
+          },
+          {
+            "corpus": "sh-mode",
+            "api": "looking-at",
+            "calls": 25
+          },
+          {
+            "corpus": "sh-mode",
+            "api": "re-search-backward",
+            "calls": 24
+          },
+          {
+            "corpus": "sh-mode",
+            "api": "re-search-forward",
+            "calls": 206
+          },
+          {
+            "corpus": "sh-mode",
+            "api": "string-match",
+            "calls": 4
+          }
+        ],
+        "engine": "GNU Emacs"
+      }
+    }
+  },
+  "replay_seconds": 11.932168245315552,
+  "projection_seconds": 0.8635307759977877
+}

@@ -196,6 +196,16 @@ Doc 26-29 の既存省トークン層が触れていない消費 — fusion/veri
 |----+--------------------------------------------------------------+------------+----------+------+-------|
 | 62 | [[file:62-token-thrift.org][Token Thrift Wave 2 — telemetry / router / distiller / caches]] | 61, 26-28, 36 | 中 | — | DRAFT (Ph1 進行中) |
 
+** Code Mode (Doc 64, DRAFT, 2026-12-18)
+
+Compose Anvil tools inside a bounded program; keep intermediate data local,
+discover API definitions on demand, and return compact results. Design only;
+includes measured MCP payload baselines and explicitly labeled projections.
+
+| # | Doc | Dependencies | Effort | Status |
+|---+-----+--------------+--------+--------|
+| 64 | [[file:64-code-mode.org][Code Mode — bounded programmatic tool calling]] | 28, 34, 62 | Large | DRAFT |
+
 監査元 → 取り込み先:
 
 | 監査元 (X OSS)         | 取り込み先 / 判定                         |
