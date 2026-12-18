@@ -27,8 +27,8 @@ REVISION = hashlib.sha256((HERE/'api.json').read_bytes() + (HERE/'worker.el').re
 POLICY = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 TOOLS = [
  {'name':'anvil-code-run',
-  'description':'One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Complete results include complete:true; unknown counts are null.',
-  'inputSchema':{'type':'object','properties':{'skill':{'type':'string','enum':['gate-summary','regexp-census','definition-callers']},'handle':{'type':'string'},'symbol':{'type':'string'},'program':{'type':'string','maxLength':32768},'workspace':{'type':'string'},'expected_revision':{'type':'string'},'output_bytes':{'type':'integer','minimum':512,'maximum':16384},'deadline':{'type':'integer','minimum':1,'maximum':30}},'additionalProperties':False}}]
+  'description':'One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Skills use a fixed 16384-byte reply budget and 30-second deadline; omit output_bytes and deadline. Complete results include complete:true; unknown counts are null and need no follow-up.',
+  'inputSchema':{'type':'object','properties':{'skill':{'type':'string','enum':['gate-summary','regexp-census','definition-callers']},'handle':{'type':'string'},'symbol':{'type':'string'},'program':{'type':'string','maxLength':32768},'workspace':{'type':'string'},'expected_revision':{'type':'string'},'output_bytes':{'type':'integer','description':'Program only: 512–16384 bytes. Ignored for skills; omit.'},'deadline':{'type':'integer','description':'Program only: 1–30 seconds. Ignored for skills; omit.'}},'additionalProperties':False}}]
 
 class RequestError(ValueError):
     """Static, safe-to-export correction for malformed task requests."""
@@ -150,8 +150,15 @@ class Server:
         output_bytes = output_bytes if output_bytes is not None else (16384 if skill else 4096)
         if not isinstance(program,str) or len(program.encode())>32768:
             raise RequestError('Pass one Elisp program (at most 32768 bytes), or skill and handle.')
-        if type(output_bytes) is not int or not 512<=output_bytes<=16384 or type(deadline) is not int or not 1<=deadline<=30:
-            raise ValueError('invalid limits')
+        if skill:
+            # Task summaries choose their own full-answer budget. In particular,
+            # oversized model-supplied limits must not turn one call into a retry.
+            output_bytes, deadline = 16384, 30
+        else:
+            if type(output_bytes) is not int or not 512<=output_bytes<=16384:
+                raise RequestError('Set output_bytes to an integer from 512 to 16384, or omit it.')
+            if type(deadline) is not int or not 1<=deadline<=30:
+                raise RequestError('Set deadline to an integer from 1 to 30 seconds, or omit it.')
         if expected_revision and expected_revision != REVISION:
             return {'status':'stale-api'}
         fresh=workspace is None
@@ -174,7 +181,10 @@ class Server:
             if sum(p.stat().st_size for p in ws.rglob('*') if p.is_file())>256*1024*1024:
                 return {'status':'resource-limit'}
             os.utime(ws,None)
-            return self._execute(ws,program,output_bytes,deadline)
+            result = self._execute(ws,program,output_bytes,deadline)
+            if skill:
+                result['complete'] = result['status']=='ok' and not result['truncated']
+            return result
 
     def _execute(self, ws, program, cap, deadline):
         start=time.monotonic()
@@ -330,9 +340,13 @@ def main():
     while True:
         line=sys.stdin.buffer.readline(65537)
         if not line: break
+        request = {}
+        rid = None
         try:
             if len(line)>65536: raise ValueError('request limit')
-            request=json.loads(line); method=request.get('method'); rid=request.get('id')
+            request=json.loads(line)
+            if not isinstance(request,dict): raise ValueError('request object required')
+            method=request.get('method'); rid=request.get('id')
             if rid is None: continue
             if len(str(rid))>40: raise ValueError('id limit')
             if method=='initialize':
@@ -345,15 +359,16 @@ def main():
             else: raise ValueError('unsupported method')
             response={'jsonrpc':'2.0','id':rid,'result':result}
             if method=='tools/call' and params['name']=='anvil-code-run':
-                cap=params.get('arguments',{}).get('output_bytes',16384 if params.get('arguments',{}).get('skill') else 4096)
+                cap=16384 if params.get('arguments',{}).get('skill') else params.get('arguments',{}).get('output_bytes',4096)
                 while len(encode(response).encode())>cap and value.get('output'):
                     value['output']=value['output'][:-64]
                     value['truncated']=True
                     value['status']='output-truncated'
+                    if 'complete' in value: value['complete']=False
                     result['content'][0]['text']=encode(value)
         except RequestError as exc:
-            response={'jsonrpc':'2.0','id':request.get('id'),'error':{'code':-32602,'message':str(exc)}}
+            response={'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':str(exc)}}
         except (ValueError,TypeError,KeyError):
-            response={'jsonrpc':'2.0','id':None,'error':{'code':-32602,'message':'Invalid request'}}
+            response={'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'Invalid request: check tool name and argument names/types against tools/list.'}}
         print(encode(response),flush=True)
 if __name__=='__main__': main()

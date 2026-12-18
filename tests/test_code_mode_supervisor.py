@@ -34,6 +34,38 @@ class SupervisorTest(unittest.TestCase):
         self.assertIsNone(comparison['pass']);self.assertIsNone(partial['fail'])
         self.assertEqual(comparison['comparison'],{'agreed':226,'parity-failures':3,'standalone-failures':77,'disagreements':2})
         self.assertEqual(comparison['disagreement_names'],['global-set-key'])
+    def test_live_timeout_sequence_replay(self):
+        # The two real requests that previously received id:null, then timed out.
+        self.grant('logs', '=== ert ===\ngate report: done (ran 4, failed 1, skipped 2)\n   FAILED  bad/test\n')
+        config=self.root/'config.json';config.write_text(json.dumps(self.server.config))
+        arguments=[dict(skill='gate-summary',handle='logs',output_bytes=30000),
+                   dict(skill='gate-summary',handle='logs',deadline=60,output_bytes=20000),
+                   dict(program='1',output_bytes=30000),
+                   dict(program='1',deadline=60),
+                   dict(program='1',unknown_argument=True),
+                   dict(skill='gate-summary',handle='logs')]
+        requests=[dict(jsonrpc='2.0',id=i,method='tools/call',
+                       params=dict(name='anvil-code-run',arguments=args))
+                  for i,args in enumerate(arguments,1)]
+        p=subprocess.run(['python3',str(cm.HERE/'server.py'),'--config',str(config)],
+                         input=''.join(json.dumps(r)+'\n' for r in requests),
+                         text=True,capture_output=True,timeout=20,check=True)
+        replies=[json.loads(line) for line in p.stdout.splitlines()]
+        self.assertEqual([r['id'] for r in replies],list(range(1,7)))
+        outputs=[]
+        for i in (0,1,5):
+            value=json.loads(replies[i]['result']['content'][0]['text'])
+            self.assertEqual(value['status'],'ok');self.assertTrue(value['complete'])
+            self.assertFalse(value['truncated'])
+            answer=json.loads(value['output']);self.assertTrue(answer['complete'])
+            self.assertEqual(answer['suites'][0]['failing_names'],['bad/test'])
+            outputs.append(answer)
+        self.assertEqual(outputs[0],outputs[1]);self.assertEqual(outputs[0],outputs[2])
+        for i,argument in ((2,'output_bytes'),(3,'deadline')):
+            self.assertEqual(replies[i]['error']['code'],-32602)
+            self.assertIn(argument,replies[i]['error']['message'])
+        self.assertEqual(replies[4]['error']['code'],-32602)
+
     def test_task_census_all_groups(self):
         events=[['corpus'+str(i),'api','rx'+str(i%3),'native'] for i in range(25)]
         events.append(['corpus0','api','rx0'])
