@@ -215,3 +215,31 @@ Task b (gate bundle), MCP arm, 3 runs. Raw rows: live-results-2026-12-18b.json.
 
 The shell-only arm used 127,045-133,100 input tokens on the same task, so MCP code mode is now -59% to -61%, and stable over three runs.
 Verdict for task b: PASS against the ≤50% target. Tasks a and c still need repeated runs.
+
+* Correction and repeats of tasks a and c (coordinator, 2026-12-22)
+
+*The shell-skill figures above are not savings.* Every saved shell-skill answer from 2026-12-18
+(a, b and c) reports =worker-crash= and gives no result. The low token counts are the cost of failing.
+The recommendation to use =code-mode/bin/anvil-skill= in lanes is withdrawn for Codex lanes.
+
+Cause: inside the Codex sandbox, =bwrap --unshare-all= stops with "loopback: Failed to create NETLINK_ROUTE
+socket: Operation not permitted". The same command works outside it. The MCP server is started outside
+that sandbox and is not affected. The CLI also mislabels this as =worker-crash=, not =confinement-unavailable=.
+
+Three fresh runs per arm, gpt-6.1-sol high, median total input tokens (range), calls in parentheses.
+Raw rows: phase2/phase1-repeats.json. Answers were checked, not only exit codes.
+
+| task           | shell                          | MCP code mode                      | shell skill |
+|----------------+--------------------------------+------------------------------------+-------------|
+| a defs/callers | 77,908 (72,280-101,064) (6-8)  | 51,734 (51,722-51,840) (3), -34%   | 0/3 correct |
+| c census       | 70,819 (70,395-74,180) (6)     | 51,793 (51,778-70,707) (3), -27%   | 0/3 correct |
+
+Shell and MCP answers were all correct. MCP code mode saves tokens on both tasks but misses the 50% target.
+
+The two token measures disagree, so neither alone supports a cost claim. Uncached input plus output, median:
+task a shell 19,997, MCP 17,700 (-11.5%); task c shell 9,394, MCP 18,015 (+92%). Cache hits differ between runs
+and arms. Phase 2 reports both measures.
+
+Guards added the same day: =live_minimal.py= grades every run, preflights each arm in the model's own confinement,
+and =grade.py summarize= gives no median or reduction for an arm with a wrong or ungraded run. The supervisor
+now reports a bubblewrap setup failure as =confinement-unavailable=.

@@ -11,5 +11,6 @@ Skills always use a 16384-byte reply budget and 30-second deadline; omit output_
 Unknown counts are final observations, not missing work; complete:true needs no further call.
 Programs default to 4096 bytes; explicit caps range 512–16384 and deadlines 1–30 seconds.
 For shell lanes use `code-mode/bin/anvil-skill SKILL FILE [SYMBOL] --state-root LANE_DIR`.
+Not inside a Codex sandbox: the nested bubblewrap cannot start there. Use the MCP tool instead.
 The shell command uses the same confined worker and prints only the result JSON on success.
 Under `codex exec`, set `-c 'mcp_servers.anvil-code-mode.tools.anvil-code-run.approval_mode="approve"'`.

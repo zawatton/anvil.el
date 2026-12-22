@@ -32,6 +32,9 @@ code-mode/bin/anvil-skill regexp-census FILE --state-root .lane-tmp/skills
 code-mode/bin/anvil-skill definition-callers FILE SYMBOL --state-root .lane-tmp/skills
 #+end_src
 
+The CLI does not work inside a Codex sandbox, where the nested bubblewrap cannot create its
+network namespace. Use the MCP tool there (see benchmarks/doc64/phase1-results.org, 2026-12-22).
+
 The CLI explicitly grants FILE to the same snapshot/confinement supervisor,
 uses a temporary private state directory below the selected lane root, and
 removes it on completion. Successful stdout is the same task JSON as MCP's

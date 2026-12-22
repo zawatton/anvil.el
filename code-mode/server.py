@@ -309,6 +309,10 @@ class Server:
                     except ProcessLookupError: pass
                     proc.wait(); proc.stdout.close(); sel.close()
             result=scratch/'result'
+            if status=='worker-crash' and proc.returncode>0 and not os.path.lexists(result):
+                # bwrap reports its own setup failures before the worker starts.
+                with (rd/'stderr').open('rb') as f:
+                    if f.readline(4096).startswith(b'bwrap:'): status='confinement-unavailable'
             if status=='ok' and result.is_file() and not result.is_symlink():
                 with result.open('rb') as f: raw=f.read(cap+1)
                 output=raw[:cap].decode('utf-8',errors='ignore')

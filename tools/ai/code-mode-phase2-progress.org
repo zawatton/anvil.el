@@ -1,0 +1,81 @@
+#+TITLE: Code mode Phase 2 (Doc 64)
+#+NOTE: Run with bin/progress-meter.sh from the Notes workspace, --root set to this repository.
+#+NOTE: S3 and S4 start only if S2 decides GO; on NO-GO, revise this ledger and say so.
+
+* S0 Baseline and frozen tasks
+
+** S0.1 Two independent oracles agree with the committed answers for tasks d, e, f and control
+#+TIMEOUT: 120
+cmd: benchmarks/doc64/phase2/check.sh
+
+** S0.2 Phase 1 tasks a and c have three recorded runs per arm, and all shell and MCP answers are correct
+cmd: python3 -c "import json; r=json.load(open('benchmarks/doc64/phase2/phase1-repeats.json'))['runs']; assert len(r)==18; assert all(sum(x['task']==t and x['arm']==a and x['verdict']=='correct' for x in r)==3 for t in 'ac' for a in ('shell','mcp'))"
+
+** S0.3 Task questions and answers match their recorded hashes
+cmd: sha256sum --check --strict benchmarks/doc64/phase2/SHA256SUMS
+
+** S0.4 Live-run harness refuses savings from failed or ungraded runs, and preflights each arm
+#+NOTE: Added 2026-12-22 at the owner's request, after failed runs had been published as savings.
+#+TIMEOUT: 120
+cmd: python3 -m unittest discover -s tests -p test_code_mode_grading.py 2>&1 | tee /dev/stderr | grep -qE '^OK'
+
+* S1 Broker with eight read-only tools
+
+** S1.1 Each wrapper returns the same result as the direct MCP call
+pending
+
+** S1.2 Every required negative test passes and fails when its guard is removed
+pending
+
+** S1.3 Nested-call budgets, tool-host crash and hang never yield a complete result
+pending
+
+** S1.4 Existing Phase 1 supervisor and ERT tests still pass
+pending
+
+** S1.5 anvil-skill returns a correct answer inside a Codex workspace-write sandbox
+#+NOTE: Split out of S0.2 on 2026-12-22, when all six shell-skill runs failed. Known red.
+#+REQUIRES: CODEX_BIN
+cmd: "$CODEX_BIN" sandbox -c 'sandbox_mode="workspace-write"' -- code-mode/bin/anvil-skill definition-callers tests/fixtures/code-mode/source.el sample --state-root .lane-tmp/anvil-skill | grep -q '"complete":true'
+
+** S1.6 Tasks d, e, f and control give the frozen answers through real stdio MCP
+pending
+
+* S2 Live go or no-go
+
+** S2.1 Three arms have at least five graded cold runs per task, with total and uncached tokens recorded
+pending
+
+** S2.2 Every anvil-code-run answer is correct
+pending
+
+** S2.3 Median total input tokens are at least 20% below the better other arm on two of three tasks
+pending
+
+** S2.4 No task costs over 10% more than the better other arm, with a median of at most 4 calls
+pending
+
+** S2.5 The owner has a recorded GO or NO-GO decision; required explicitly if total and uncached tokens disagree
+pending
+
+* S3 Whole registry (after GO)
+
+** S3.1 Every tool in the dumped registry is allowed, policy-denied or unsupported-backend
+pending
+
+** S3.2 A newly registered tool is denied until reviewed, and old programs get stale-api
+pending
+
+** S3.3 Direct and wrapped results match for every allowed tool over stdio MCP
+pending
+
+* S4 Saved helpers and opt-in rollout
+
+** S4.1 Helper versioning, approval, retention and pruning tests pass
+pending
+
+** S4.2 A stale helper is refused after an API change
+pending
+
+** S4.3 A saved helper answers a frozen task in a fresh opted-in client session
+pending
