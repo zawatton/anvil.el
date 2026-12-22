@@ -22,6 +22,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import confine  # noqa: E402
 import policy  # noqa: E402
 
 # Git reads only the synthetic directory; these also cover a repository that
@@ -288,7 +289,7 @@ class ToolHost:
         for number, (key, value) in enumerate(GIT_OVERRIDES):
             env[f'GIT_CONFIG_KEY_{number}'] = key
             env[f'GIT_CONFIG_VALUE_{number}'] = value
-        args = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+        args = [*confine.launcher(), '--die-with-parent', '--new-session',
                 '--cap-drop', 'ALL', '--clearenv']
         for key, value in env.items():
             args += ['--setenv', key, value]

@@ -95,3 +95,4 @@
 - Broker: error record not followed (Refusals.test_error_record_is_not_followed): 'if marker.is_file() and not marker.is_symlink():' -> FAILS without guard
 - Broker: sequence committed on send (Refusals.test_a_call_that_never_left_keeps_the_sequence): '(seq (1+ anvil-code--calls)))' -> FAILS without guard
 - Broker: over-long arguments are catchable (Refusals.test_a_call_that_never_left_keeps_the_sequence): '(when (> (string-bytes body) 32768)' -> FAILS without guard
+- Confine: launcher switches when netlink is denied (ledger S1.5, inside a Codex sandbox): 'return NESTED' replaced by 'return DIRECT' -> confinement-unavailable without guard

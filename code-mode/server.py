@@ -25,10 +25,11 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import broker  # noqa: E402
+import confine  # noqa: E402
 CATALOG = json.loads((HERE / 'api.json').read_text())
 REVISION = hashlib.sha256((HERE/'api.json').read_bytes() + (HERE/'worker.el').read_bytes() + (HERE/'api.el').read_bytes()).hexdigest()
 POLICY = hashlib.sha256(b''.join(hashlib.sha256((HERE/name).read_bytes()).digest() for name in
-                                 ('server.py','broker.py','policy.py','tool_host.py','tool-host.el'))).hexdigest()
+                                 ('server.py','confine.py','broker.py','policy.py','tool_host.py','tool-host.el'))).hexdigest()
 DESCRIPTION_BYTES = 2400
 NESTED_HELP = '\n'.join([
     'Programs may call read-only tools on granted roots; paths are "ROOT:relative". '
@@ -280,7 +281,7 @@ class Server:
                     raise ValueError('input changed; restart server')
             fd=seccomp()
             emacs=Path(shutil.which('emacs') or '/unavailable-emacs').resolve()
-            cmd=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
+            cmd=[*confine.launcher(),'--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
                  '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
                  '--ro-bind','/usr/lib','/usr/lib','--symlink','usr/lib','/lib',
                  '--ro-bind','/usr/lib64','/usr/lib64','--symlink','usr/lib64','/lib64',
@@ -295,7 +296,7 @@ class Server:
                 dump=Path(self.config['nelisp_dump']).resolve(strict=True)
                 # Only the executable and dump enter the runtime profile, never
                 # the owner checkout. Keep the dump's executable-relative layout.
-                cmd=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
+                cmd=[*confine.launcher(),'--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
                      '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
                      '--ro-bind','/usr/lib','/usr/lib','--symlink','usr/lib','/lib',
                      '--ro-bind','/usr/lib64','/usr/lib64','--symlink','usr/lib64','/lib64',
@@ -362,9 +363,9 @@ class Server:
                     if proc.stdin: proc.stdin.close()
             result=scratch/'result'
             if status=='worker-crash' and proc.returncode>0 and not os.path.lexists(result):
-                # bwrap reports its own setup failures before the worker starts.
+                # The launcher reports its own setup failures before the worker starts.
                 with (rd/'stderr').open('rb') as f:
-                    if f.readline(4096).startswith(b'bwrap:'): status='confinement-unavailable'
+                    if f.readline(4096).startswith(confine.SETUP_ERRORS): status='confinement-unavailable'
             if status=='ok' and result.is_file() and not result.is_symlink():
                 with result.open('rb') as f: raw=f.read(cap+1)
                 output=raw[:cap].decode('utf-8',errors='ignore')

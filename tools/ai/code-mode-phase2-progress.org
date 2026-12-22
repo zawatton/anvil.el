@@ -1,7 +1,7 @@
 #+TITLE: Code mode Phase 2 (Doc 64)
 #+NOTE: Run with bin/progress-meter.sh from the Notes workspace, --root set to this repository.
 #+NOTE: CLOSED 2026-12-22. S2 was NO-GO and the owner cancelled S3 (registry-wide wrappers) and S4 (saved helpers).
-#+NOTE: Their six criteria were removed, not met. S1.5, S2.2, S2.3 and S2.4 stay red on purpose.
+#+NOTE: Their six criteria were removed, not met. S2.2, S2.3 and S2.4 stay red on purpose.
 
 * S0 Baseline and frozen tasks
 
@@ -42,7 +42,7 @@ cmd: python3 -m unittest discover -s tests -p test_code_mode_supervisor.py 2>&1 
 cmd: emacs -Q --batch --eval '(setq load-prefer-newer t)' -L . -L tests -l tests/anvil-code-mode-test.el -f ert-run-tests-batch-and-exit
 
 ** S1.5 anvil-skill returns a correct answer inside a Codex workspace-write sandbox
-#+NOTE: Split out of S0.2 on 2026-12-22, when all six shell-skill runs failed. Known red.
+#+NOTE: Split out of S0.2 on 2026-12-22, when all six shell-skill runs failed. Fixed after closure by confine.py.
 #+REQUIRES: CODEX_BIN
 cmd: "$CODEX_BIN" sandbox -c 'sandbox_mode="workspace-write"' -- code-mode/bin/anvil-skill definition-callers tests/fixtures/code-mode/source.el sample --state-root .lane-tmp/anvil-skill | grep -q '"complete":true'
 

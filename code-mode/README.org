@@ -32,8 +32,9 @@ code-mode/bin/anvil-skill regexp-census FILE --state-root .lane-tmp/skills
 code-mode/bin/anvil-skill definition-callers FILE SYMBOL --state-root .lane-tmp/skills
 #+end_src
 
-The CLI does not work inside a Codex sandbox, where the nested bubblewrap cannot create its
-network namespace. Use the MCP tool there (see benchmarks/doc64/phase1-results.org, 2026-12-22).
+The CLI also works inside a Codex workspace-write sandbox. That sandbox denies the netlink socket
+bubblewrap needs to bring up loopback, so =confine.py= creates the empty network namespace with
+=unshare= (util-linux) first. The worker has no network in either case.
 
 The CLI explicitly grants FILE to the same snapshot/confinement supervisor,
 uses a temporary private state directory below the selected lane root, and
