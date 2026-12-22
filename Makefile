@@ -1,4 +1,4 @@
-.PHONY: test test-all lint lint-package byte-compile clean sync-toml-filters check-toml-filters-sync
+.PHONY: test test-all test-code-mode lint lint-package byte-compile clean sync-toml-filters check-toml-filters-sync
 
 # Pin the temp directory for every recipe below.
 #
@@ -29,6 +29,10 @@ test:
 
 test-all:
 	emacs --batch --eval '(setq load-prefer-newer t)' -L . -l anvil-dev -f anvil-dev-test-run-all-batch
+
+# Linux only; needs bubblewrap, libseccomp and the full git history.
+test-code-mode:
+	python3 scripts/test-code-mode.py
 
 lint: lint-package
 	eask lint checkdoc

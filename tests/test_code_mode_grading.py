@@ -219,7 +219,7 @@ class LiveRunnerTest(unittest.TestCase):
         codex.write_text('#!/bin/sh\n' + codex_body)
         codex.chmod(0o700)
         argv = ['live_minimal.py', '--out', str(self.root / 'out'), '--input-dir', str(self.root),
-                '--codex', str(codex), '--cpu', '10', '--task', 'c', '--repeats', '1'] + (['--arm', arm] if arm else [])
+                '--codex', str(codex), '--cpu', os.environ.get('ANVIL_LANE_CPUS', '10').split(',')[0], '--task', 'c', '--repeats', '1'] + (['--arm', arm] if arm else [])
         with patch('sys.argv', argv), patch('sys.path', list(os.sys.path)), \
              patch('subprocess.run', side_effect=model), \
              patch('resource.getrlimit', return_value=(resource.RLIM_INFINITY,) * 2), \

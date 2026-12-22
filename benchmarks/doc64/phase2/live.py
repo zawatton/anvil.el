@@ -29,7 +29,7 @@ import policy
 
 TASKS = ('d', 'e', 'f', 'control')
 ARMS = ('shell', 'native', 'code-run')
-CPUS = (10, 12, 13, 14)
+CPUS = tuple(map(int, os.environ.get('ANVIL_LANE_CPUS', '10,12,13,14').split(',')))
 BASE = '5277d7800607260024bec4b54476c54503f72391'
 MODEL = 'gpt-6.1-sol'
 RUN_TIMEOUT = 600

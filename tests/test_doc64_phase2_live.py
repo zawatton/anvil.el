@@ -113,13 +113,15 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
 FAKE_CODE_RUN = r"""
 import json
+import os
 from pathlib import Path
 import sys
 
 assert not list(Path.cwd().iterdir())
+config_cpus = map(int, os.environ.get('ANVIL_LANE_CPUS', '10,12,13,14').split(','))
 config = json.loads(Path(sys.argv[1]).read_text())
 assert set(config['roots']) == {'src', 'base'}
-assert int(sys.argv[2]) in (10, 12, 13, 14)
+assert int(sys.argv[2]) in config_cpus
 for index, line in enumerate(sys.stdin):
     request = json.loads(line)
     assert request['jsonrpc'] == '2.0'
@@ -454,7 +456,7 @@ class RunnerTests(unittest.TestCase):
     def child_is_dead(self, pid):
         proc = Path('/proc') / str(pid) / 'stat'
         try:
-            return proc.read_text().rsplit(')', 1)[1].split()[0] == 'Z'
+            return proc.read_text().rsplit(')', 1)[1].split()[0] in 'ZX'
         except FileNotFoundError:
             return True
 

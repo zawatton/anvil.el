@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: lane-launch.sh CONFIG.json [CPU: 10|12|13|14]
+# Usage: lane-launch.sh CONFIG.json [CPU]
+# ANVIL_LANE_CPUS lists the permitted CPUs (default 10,12,13,14).
 set -euo pipefail
 ulimit -v 8388608
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -9,9 +10,10 @@ import json, os, sys, time
 from pathlib import Path
 repo, *args = sys.argv[1:]
 if not 1 <= len(args) <= 2:
-    raise SystemExit('usage: lane-launch.sh CONFIG.json [10|12|13|14]')
+    raise SystemExit('usage: lane-launch.sh CONFIG.json [CPU]')
 config = Path(args[0]).resolve(strict=True)
-allowed = {10, 12, 13, 14} & os.sched_getaffinity(0)
+allowed = set(map(int, os.environ.get('ANVIL_LANE_CPUS', '10,12,13,14').split(',')))
+allowed &= os.sched_getaffinity(0)
 if len(args) == 2:
     allowed &= {int(args[1])}
 if not allowed:

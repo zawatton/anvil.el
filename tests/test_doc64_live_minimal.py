@@ -1,5 +1,6 @@
 """Exercise single-arm selection without spending live model tokens."""
 import json
+import os
 from pathlib import Path
 import resource
 import runpy
@@ -27,7 +28,7 @@ class LiveMinimalTest(unittest.TestCase):
                     kwargs['stdout'].write(json.dumps(event)+'\n')
                 return SimpleNamespace(returncode=0)
             argv=['live_minimal.py','--out',str(root/'out'),'--input-dir',str(source),
-                  '--codex','/unused/codex','--cpu','10','--task','b','--arm','mcp','--repeats','3']
+                  '--codex','/unused/codex','--cpu', os.environ.get('ANVIL_LANE_CPUS', '10').split(',')[0],'--task','b','--arm','mcp','--repeats','3']
             with patch('sys.argv',argv), patch('subprocess.run',side_effect=run), \
                  patch('resource.getrlimit',return_value=(resource.RLIM_INFINITY,)*2), \
                  patch('resource.setrlimit') as limits, patch.dict('os.environ'), \

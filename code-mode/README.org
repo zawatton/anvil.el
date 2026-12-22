@@ -13,10 +13,10 @@ inputs grants as shown in BRIEF-SNIPPET.md. The config itself is trusted policy.
 
 #+begin_src bash
 code-mode/lane-launch.sh /absolute/lane/config.json
-# Optional second argument pins one of 10,12,13,14 after sampling its idleness.
+# Optional second argument pins one permitted CPU after sampling its idleness.
 #+end_src
 
-The launcher samples only CPUs 10,12,13,14, chooses the most idle allowed CPU,
+The launcher samples only the CPUs in =ANVIL_LANE_CPUS= (default 10,12,13,14), chooses the most idle allowed CPU,
 sets the 8 GiB virtual-memory cap and lane-local temp directory, then execs the
 stdio server. No files or settings are installed in ~/.codex or ~/.claude.
 Copy BRIEF-SNIPPET.md into a lane brief. The advertised surface is one
@@ -59,6 +59,8 @@ The GNU runtime profile mounts only the installation that owns the =emacs= on
 PATH: its share, lib and libexec directories, or its package closure under
 /nix/store. Confinement fails closed if its mounts, namespaces or seccomp
 cannot be established.
+
+Run every Python suite with =make test-code-mode=; CI runs the same script on Linux.
 
 Send newline-delimited JSON-RPC (stdio stdout contains responses only):
 

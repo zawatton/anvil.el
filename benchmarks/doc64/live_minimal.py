@@ -18,7 +18,7 @@ import grade
 p=argparse.ArgumentParser()
 p.add_argument('--out',type=Path,required=True)
 p.add_argument('--codex',required=True)
-p.add_argument('--cpu',type=int,choices=[10,12,13,14],required=True)
+p.add_argument('--cpu',type=int,choices=list(map(int,os.environ.get('ANVIL_LANE_CPUS','10,12,13,14').split(','))),required=True)
 p.add_argument('--task',choices=['a','b','c'])
 p.add_argument('--arm',choices=['shell','mcp','shell-skill'])
 p.add_argument('--repeats',type=int,default=None,help='Fixed repeats; disables adaptive repetition')
