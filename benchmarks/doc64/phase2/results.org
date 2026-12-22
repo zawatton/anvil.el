@@ -15,6 +15,8 @@ Median total input tokens; uncached input plus output in parentheses.
 Every condition failed: one wrong answer, no task 20% below the better arm, e and f far beyond the 10% limit, and
 median calls of 19, 11, 31 and 5 against a limit of 4. The two token measures agree on e and f.
 
+Owner decision, 2026-12-22: NO-GO. S3 and S4 are cancelled. The code stays as an opt-in experiment.
+
 * Why
 
 - Shell was the stronger baseline. The model needed a median of 8, 3, 4 and 3 shell commands for d, e, f and control.

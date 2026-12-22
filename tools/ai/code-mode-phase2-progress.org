@@ -1,6 +1,7 @@
 #+TITLE: Code mode Phase 2 (Doc 64)
 #+NOTE: Run with bin/progress-meter.sh from the Notes workspace, --root set to this repository.
-#+NOTE: S3 and S4 start only if S2 decides GO; on NO-GO, revise this ledger and say so.
+#+NOTE: CLOSED 2026-12-22. S2 was NO-GO and the owner cancelled S3 (registry-wide wrappers) and S4 (saved helpers).
+#+NOTE: Their six criteria were removed, not met. S1.5, S2.2, S2.3 and S2.4 stay red on purpose.
 
 * S0 Baseline and frozen tasks
 
@@ -63,27 +64,5 @@ cmd: python3 benchmarks/doc64/phase2/live.py report --json benchmarks/doc64/phas
 ** S2.4 No task costs over 10% more than the better other arm, with a median of at most 4 calls
 cmd: python3 benchmarks/doc64/phase2/live.py report --json benchmarks/doc64/phase2/live-results-2026-12-22.json | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks']; c={k:v['arms']['code-run'] for k,v in t.items()}; b={k:v['baseline']['input']['median'] for k,v in t.items()}; assert all(c[k]['input'] is not None and c[k]['input']<=1.1*b[k] and c[k]['calls']<=4 for k in c)"
 
-** S2.5 The owner has a recorded GO or NO-GO decision; required explicitly if total and uncached tokens disagree
-pending
-
-* S3 Whole registry (after GO)
-
-** S3.1 Every tool in the dumped registry is allowed, policy-denied or unsupported-backend
-pending
-
-** S3.2 A newly registered tool is denied until reviewed, and old programs get stale-api
-pending
-
-** S3.3 Direct and wrapped results match for every allowed tool over stdio MCP
-pending
-
-* S4 Saved helpers and opt-in rollout
-
-** S4.1 Helper versioning, approval, retention and pruning tests pass
-pending
-
-** S4.2 A stale helper is refused after an API change
-pending
-
-** S4.3 A saved helper answers a frozen task in a fresh opted-in client session
-pending
+** S2.5 The owner has a recorded GO or NO-GO decision
+cmd: grep -q 'Owner decision, 2026-12-22: NO-GO' benchmarks/doc64/phase2/results.org

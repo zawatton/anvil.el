@@ -14,7 +14,8 @@ Depends on Docs 28, 34 and 62. The MVP is read-only and opt-in.
 The 80% reduction is a release criterion, not a claimed production result.
 
 Phase 2 live gate, 2026-12-22: *NO-GO*. Programs can call eight read-only tools, but a capable model with a shell used
-fewer tokens and made no mistakes. The registry-wide wrappers are not built. See benchmarks/doc64/phase2/results.org.
+fewer tokens and made no mistakes. The owner cancelled
+the registry-wide wrappers and later phases. See benchmarks/doc64/phase2/results.org.
 
 * Primary evidence and boundaries
 
