@@ -31,5 +31,101 @@
     ],
     "backend": "batch-emacs",
     "example": "(anvil-api-regexp-census :handle \"events\")"
+  },
+  {
+    "name": "file-read",
+    "tool": true,
+    "intent": "file read",
+    "description": "Return a STRING holding a printed plist: (:file \"/roots/NAME/...\" :content STRING :total-lines N :offset N :lines-returned N :warnings nil). Parse it with (car (read-from-string R)), then (plist-get P :content) is the source text. OFFSET is the 0-based count of lines to skip; LIMIT is 1-5000, default 2000. For a whole file pass :limit 5000 and add :lines-returned to :offset until it reaches :total-lines. A reply over 2 MiB ends the run, so use a smaller LIMIT for long lines.",
+    "signature": "(anvil-api-file-read :path P [:offset N] [:limit N])",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "string"
+  },
+  {
+    "name": "file-outline",
+    "tool": true,
+    "intent": "file outline",
+    "description": "Return a STRING holding the printed outline of a file. FORMAT is \"elisp\", \"org\" or \"markdown\", detected from the name when omitted.",
+    "signature": "(anvil-api-file-outline :path P [:format S])",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "string"
+  },
+  {
+    "name": "code-extract-pattern",
+    "tool": true,
+    "intent": "code extract pattern",
+    "description": "Return a STRING holding the printed matched blocks. SPEC-JSON is a JSON string: {\"block-start\":REGEXP,\"block-end\":REGEXP,\"fields\":[{\"name\":S,\"regexp\":R,\"required\":false}],\"max-blocks\":N,\"on-missing-required\":\"skip-block\"|\"error\"}.",
+    "signature": "(anvil-api-code-extract-pattern :path P :spec-json S)",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "string"
+  },
+  {
+    "name": "sexp-read-file",
+    "tool": true,
+    "intent": "sexp read file",
+    "description": "Return data describing the top-level forms of an Elisp FILE.",
+    "signature": "(anvil-api-sexp-read-file :file P)",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "data"
+  },
+  {
+    "name": "defs-search",
+    "tool": true,
+    "intent": "defs search",
+    "description": "Search definitions by NAME in all granted roots; [] when none. The first defs call of a run builds the index, which can use most of the deadline on a large root.",
+    "signature": "(anvil-api-defs-search :name S [:kind S] [:fuzzy t] [:limit N])",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "data"
+  },
+  {
+    "name": "defs-references",
+    "tool": true,
+    "intent": "defs references",
+    "description": "Find references to SYMBOL in all granted roots. The first defs call of a run builds the index.",
+    "signature": "(anvil-api-defs-references :symbol S [:kind S] [:limit N])",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "data"
+  },
+  {
+    "name": "git-log",
+    "tool": true,
+    "intent": "git log",
+    "description": "Return commits touching directory PATH; NO_MERGES t drops merge commits.",
+    "signature": "(anvil-api-git-log :path P [:limit N] [:no_merges t])",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "data"
+  },
+  {
+    "name": "git-diff-names",
+    "tool": true,
+    "intent": "git diff names",
+    "description": "Return files changed below directory PATH, between revisions FROM and TO when given.",
+    "signature": "(anvil-api-git-diff-names :path P [:from S] [:to S])",
+    "capabilities": [
+      "read"
+    ],
+    "backend": "batch-emacs",
+    "returns": "data"
   }
 ]

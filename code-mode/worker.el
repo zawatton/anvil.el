@@ -114,6 +114,44 @@
   (let ((path (concat "/workspace/" name ".json")))
     (when (> (file-attribute-size (file-attributes path)) 1048576) (error "Checkpoint limit"))
     (json-read-file path)))
+(defvar anvil-code--nested nil "Non-nil when the owner configured roots.")
+(defvar anvil-code--calls 0)
+(defvar anvil-code--failures nil "Alist of (ERROR-DATA . SEQUENCE).")
+(defun anvil-code-nested-call (tool json args)
+  "Call host TOOL with ARGS, a list of names and values; nil values are omitted.
+Return decoded data when JSON is non-nil, else the result string."
+  (unless anvil-code--nested (error "anvil-api-%s: no roots are granted" tool))
+  (let ((request (make-hash-table :test 'equal))
+        (arguments (make-hash-table :test 'equal))
+        (seq (1+ anvil-code--calls)))
+    (while args
+      (let ((name (pop args)) (value (pop args)))
+        (when value (puthash name value arguments))))
+    (puthash "seq" seq request)
+    (puthash "tool" tool request)
+    (puthash "args" arguments request)
+    (let ((body (json-serialize request)))
+      (when (> (string-bytes body) 32768)
+        (error "anvil-api-%s: arguments are too long" tool))
+      ;; Count the call only once a frame really leaves, or the next one is
+      ;; out of order after a caught serialisation error.
+      (setq anvil-code--calls seq)
+      (send-string-to-terminal (format "\036anvil-call %d " (string-bytes body)))
+      (send-string-to-terminal body)
+      (send-string-to-terminal "\n"))
+    (let* ((reply (json-parse-string (read-from-minibuffer "")
+                                     :object-type 'alist :false-object nil))
+           (text (alist-get 'text reply)))
+      (cond
+       ((not (eq (alist-get 'ok reply) t))
+        (let ((data (list (format "anvil-api-%s: %s" tool text))))
+          (push (cons data seq) anvil-code--failures)
+          (signal 'error data)))
+       ((not json) text)
+       ;; An empty search result is the empty string on the wire.
+       ((equal text "") [])
+       (t (json-parse-string text :object-type 'alist :array-type 'array
+                             :null-object nil :false-object :false))))))
 (defvar anvil-code-api-file "/api.el")
 (load anvil-code-api-file nil t)
 
@@ -192,14 +230,19 @@
                     (if (<= (+ bytes size) cap)
                         (with-current-buffer capture (insert-char char) (cl-incf bytes size))
                       (setq truncated t)))))
+      (setq anvil-code--nested (eq (alist-get 'nested request) t))
       (let ((standard-output #'capture-char))
-        (condition-case nil
+        (condition-case err
             (let* ((parsed (read-from-string program))
                    (_ (unless (string-match-p "\\`[[:space:]]*\\'" (substring program (cdr parsed)))
                         (error "Trailing forms")))
                    (value (eval (car parsed) t)))
               (unless emitted (prin1 value)))
-          (error (with-current-buffer capture (erase-buffer) (insert "worker-error")))))
+          (error
+           (with-current-buffer capture (erase-buffer) (insert "worker-error"))
+           (let ((seq (cdr (assq (cdr err) anvil-code--failures))))
+             (when seq
+               (write-region (number-to-string seq) nil "/workspace/nested-error" nil 'silent))))))
       (with-current-buffer capture (write-region (point-min) (point-max) "/workspace/result" nil 'silent))
       (when truncated (with-temp-file "/workspace/truncated" (insert "true"))))))
 (defvar anvil-code-worker-library-only nil)

@@ -204,14 +204,16 @@ REPO is the repository directory; defaults to `default-directory'."
 
 ;;;; --- anvil-git-log ------------------------------------------------------
 
-(defun anvil-git-log (&optional repo limit)
+(defun anvil-git-log (&optional repo limit no-merges)
   "Return the most recent LIMIT (default 20) commits as a list of plists:
   ((:hash STR :date STR-iso :author STR :subject STR) ..)
 
-REPO is the repository directory; defaults to `default-directory'."
+REPO is the repository directory; defaults to `default-directory'.
+With NO-MERGES non-nil, merge commits are omitted."
   (let* ((n   (or limit 20))
          (res (anvil-git--run
-               (format "log -n %d --pretty=format:%%H%%x09%%aI%%x09%%an%%x09%%s" n)
+               (format "log -n %d %s--pretty=format:%%H%%x09%%aI%%x09%%an%%x09%%s"
+                       n (if no-merges "--no-merges " ""))
                repo
                '(:max-output 524288))))
     (anvil-git--check res "log")
@@ -499,19 +501,20 @@ MCP Parameters:
   (anvil-server-with-error-handling
    (or (anvil-git-branch-current path) "null")))
 
-(defun anvil-git--tool-log (path &optional limit)
+(defun anvil-git--tool-log (path &optional limit no_merges)
   "Return recent commits for repo at PATH.
 
 MCP Parameters:
   path  - Directory inside the repo.
-  limit - Max commits to return (integer or numeric string)."
+  limit - Max commits to return (integer or numeric string).
+  no_merges - \"true\" to omit merge commits; omitted by default."
   (anvil-server-with-error-handling
    (let ((n (cond ((integerp limit) limit)
                   ((and (stringp limit)
                         (string-match "\\`[0-9]+\\'" limit))
                    (string-to-number limit))
                   (t nil))))
-     (or (anvil-git-log path n) "[]"))))
+     (or (anvil-git-log path n (member no_merges '(t "true"))) "[]"))))
 
 (defun anvil-git--tool-diff-names (path &optional from to)
   "Return changed paths between FROM and TO in repo at PATH.

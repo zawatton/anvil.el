@@ -98,6 +98,26 @@ file-error for missing warnings; output/status remain usable. It is slower than
 the reference backend and does not meet its latency targets. This is an opt-in
 experimental backend, not evidence of native/fallback route coverage.
 
+* Calling Anvil tools from a program (Phase 2)
+
+Grant directories in the config, then call the eight read-only tools as Elisp functions:
+
+#+begin_src json
+{"state_root":"/absolute/private/state","roots":{"src":{"path":"/absolute/checkout","export":true}}}
+#+end_src
+
+#+begin_src lisp
+(length (anvil-api-git-diff-names :path "src:" :from "HEAD~3" :to "HEAD"))
+#+end_src
+
+Calls run in a second sandbox: a batch Emacs with the roots mounted read-only and no network. policy.py is
+the allowlist; =:read-only t= in the registry grants nothing. Limits per run: 200 calls, 2 MiB per reply, 16 MiB in
+total, inside the normal deadline. =nested_failed= in the reply means some call failed, even if the program caught it.
+
+Known limits: the definition index is rebuilt in every run that uses =defs-*= (about 3 s for this repository's
+103 modules, longer for large roots). Secret-looking files are masked when the sandbox starts, so a file created later is
+not. Repository git configuration is ignored. The NeLisp backend has not been tested with nested calls.
+
 * Input and persistence policy
 
 The owner-created config is the permission boundary: every granted input must

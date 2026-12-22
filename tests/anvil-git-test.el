@@ -154,6 +154,33 @@ then delete the repo."
          (anvil-git-worktree-add (expand-file-name "wt" tmp) tmp))
       (delete-directory tmp t))))
 
+;;;; --- log ----------------------------------------------------------------
+
+(ert-deftest anvil-git-test-log-no-merges ()
+  "`no_merges' omits merge commits; the default keeps them."
+  (anvil-git-test--with-repo repo
+    (anvil-git-test--run repo "config" "user.name" "t")
+    (anvil-git-test--run repo "config" "user.email" "t@example.invalid")
+    (anvil-git-test--run repo "config" "commit.gpgsign" "false")
+    (anvil-git-test--run repo "checkout" "-q" "-b" "side")
+    (anvil-git-test--run repo "commit" "-q" "--allow-empty" "-m" "side work")
+    (anvil-git-test--run repo "checkout" "-q" "-")
+    (anvil-git-test--run repo "merge" "-q" "--no-ff" "-m" "merge side" "side")
+    (cl-flet ((subjects (json)
+                (mapcar (lambda (c) (alist-get 'subject c))
+                        (append (json-parse-string
+                                 json :object-type 'alist) nil))))
+      (let ((all (subjects (anvil-git--mcp-encode (anvil-git-log repo 20))))
+            (flat (subjects (anvil-git--mcp-encode (anvil-git-log repo 20 t)))))
+        (should (member "merge side" all))
+        (should (member "side work" flat))
+        (should-not (member "merge side" flat)))
+      (cl-flet ((tool (&rest args)
+                  (mapcar (lambda (c) (plist-get c :subject))
+                          (apply #'anvil-git--tool-log repo args))))
+        (should (member "merge side" (tool "20")))
+        (should-not (member "merge side" (tool "20" "true")))))))
+
 ;;;; --- enable / disable round-trip ---------------------------------------
 
 (ert-deftest anvil-git-test-enable-registers-tools ()

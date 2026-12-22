@@ -64,5 +64,5 @@ MCP Parameters:
                  (setf (alist-get 'required schema) (vconcat (alist-get 'required schema)))
                  schema)
        :server-id anvil-code-mode--server-id :read-only t
-       :description (documentation (cdr tool))))))
+       :description (alist-get 'description (cl-find (car tool) schemas :key (lambda (s) (alist-get 'name s)) :test #'equal))))))
 (provide 'anvil-code-mode)

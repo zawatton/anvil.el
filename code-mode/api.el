@@ -13,3 +13,56 @@
   "Group explicit captured events by pattern, input, API and engine route."
   (unless (stringp handle) (error "Expected string: handle"))
   (anvil-skill-regexp-census :handle handle))
+(cl-defun anvil-api-file-read (&key path offset limit)
+  "Return a STRING holding a printed plist: (:file \"/roots/NAME/...\" :content STRING :total-lines N :offset N :lines-returned N :warnings nil). Parse it with (car (read-from-string R)), then (plist-get P :content) is the source text. OFFSET is the 0-based count of lines to skip; LIMIT is 1-5000, default 2000. For a whole file pass :limit 5000 and add :lines-returned to :offset until it reaches :total-lines. A reply over 2 MiB ends the run, so use a smaller LIMIT for long lines."
+  (anvil-code-nested-call "file-read" nil
+                          (list "path" path "offset" offset "limit" limit)))
+(cl-defun anvil-api-file-outline (&key path format)
+  "Return a STRING holding the printed outline of a file. FORMAT is \"elisp\", \"org\" or \"markdown\", detected from the name when omitted."
+  (anvil-code-nested-call "file-outline" nil
+                          (list "path" path "format" format)))
+(cl-defun anvil-api-code-extract-pattern (&key path spec-json)
+  "Return a STRING holding the printed matched blocks. SPEC-JSON is a JSON string: {\"block-start\":REGEXP,\"block-end\":REGEXP,\"fields\":[{\"name\":S,\"regexp\":R,\"required\":false}],\"max-blocks\":N,\"on-missing-required\":\"skip-block\"|\"error\"}."
+  (anvil-code-nested-call "code-extract-pattern" nil
+                          (list "path" path "spec-json" spec-json)))
+(cl-defun anvil-api-sexp-read-file (&key file)
+  "Return data describing the top-level forms of an Elisp FILE."
+  (anvil-code-nested-call "sexp-read-file" t
+                          (list "file" file)))
+(cl-defun anvil-api-defs-search (&key name kind fuzzy limit)
+  "Search definitions by NAME in all granted roots; [] when none. The first defs call of a run builds the index, which can use most of the deadline on a large root."
+  (anvil-code-nested-call "defs-search" t
+                          (list "name" name "kind" kind "fuzzy" fuzzy "limit" limit)))
+(cl-defun anvil-api-defs-references (&key symbol kind limit)
+  "Find references to SYMBOL in all granted roots. The first defs call of a run builds the index."
+  (anvil-code-nested-call "defs-references" t
+                          (list "symbol" symbol "kind" kind "limit" limit)))
+(cl-defun anvil-api-git-log (&key path limit no_merges)
+  "Return commits touching directory PATH; NO_MERGES t drops merge commits."
+  (anvil-code-nested-call "git-log" t
+                          (list "path" path "limit" limit "no_merges" no_merges)))
+(cl-defun anvil-api-git-diff-names (&key path from to)
+  "Return files changed below directory PATH, between revisions FROM and TO when given."
+  (anvil-code-nested-call "git-diff-names" t
+                          (list "path" path "from" from "to" to)))
+(defconst anvil-code--api-docs
+  '(
+    ("(anvil-api-definition-callers :handle STRING :symbol STRING)" . "Reader definition span and syntactic calls; dynamic calls unknown.")
+    ("(anvil-api-gate-summary :handle STRING)" . "Terminal suite verdicts including UNKNOWN for incomplete logs.")
+    ("(anvil-api-regexp-census :handle STRING)" . "Group explicit captured events by pattern, input, API and engine route.")
+    ("(anvil-api-file-read :path P [:offset N] [:limit N])" . "Return a STRING holding a printed plist: (:file \"/roots/NAME/...\" :content STRING :total-lines N :offset N :lines-returned N :warnings nil). Parse it with (car (read-from-string R)), then (plist-get P :content) is the source text. OFFSET is the 0-based count of lines to skip; LIMIT is 1-5000, default 2000. For a whole file pass :limit 5000 and add :lines-returned to :offset until it reaches :total-lines. A reply over 2 MiB ends the run, so use a smaller LIMIT for long lines.")
+    ("(anvil-api-file-outline :path P [:format S])" . "Return a STRING holding the printed outline of a file. FORMAT is \"elisp\", \"org\" or \"markdown\", detected from the name when omitted.")
+    ("(anvil-api-code-extract-pattern :path P :spec-json S)" . "Return a STRING holding the printed matched blocks. SPEC-JSON is a JSON string: {\"block-start\":REGEXP,\"block-end\":REGEXP,\"fields\":[{\"name\":S,\"regexp\":R,\"required\":false}],\"max-blocks\":N,\"on-missing-required\":\"skip-block\"|\"error\"}.")
+    ("(anvil-api-sexp-read-file :file P)" . "Return data describing the top-level forms of an Elisp FILE.")
+    ("(anvil-api-defs-search :name S [:kind S] [:fuzzy t] [:limit N])" . "Search definitions by NAME in all granted roots; [] when none. The first defs call of a run builds the index, which can use most of the deadline on a large root.")
+    ("(anvil-api-defs-references :symbol S [:kind S] [:limit N])" . "Find references to SYMBOL in all granted roots. The first defs call of a run builds the index.")
+    ("(anvil-api-git-log :path P [:limit N] [:no_merges t])" . "Return commits touching directory PATH; NO_MERGES t drops merge commits.")
+    ("(anvil-api-git-diff-names :path P [:from S] [:to S])" . "Return files changed below directory PATH, between revisions FROM and TO when given.")
+    ))
+(defun anvil-api-search (text)
+  "Return the signatures and docstrings that mention TEXT."
+  (let ((case-fold-search t) hits)
+    (dolist (entry anvil-code--api-docs)
+      (when (string-match-p (regexp-quote text) (concat (car entry) " " (cdr entry)))
+        (push (concat (car entry) "\n  " (cdr entry)) hits)))
+    (mapconcat #'identity (nreverse hits) "\n\n")))

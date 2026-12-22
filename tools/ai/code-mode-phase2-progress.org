@@ -22,16 +22,23 @@ cmd: python3 -m unittest discover -s tests -p test_code_mode_grading.py 2>&1 | t
 * S1 Broker with eight read-only tools
 
 ** S1.1 Each wrapper returns the same result as the direct MCP call
-pending
+#+TIMEOUT: 120
+cmd: python3 -m unittest discover -s tests -p test_code_mode_tool_host.py 2>&1 | tee /dev/stderr | grep -qE '^OK$'
 
 ** S1.2 Every required negative test passes and fails when its guard is removed
-pending
+#+NOTE: The guards file records each guard removed, its failing test, and the restore.
+cmd: python3 -m unittest discover -s tests -p test_code_mode_policy.py 2>&1 | tee /dev/stderr | grep -qE '^OK$'
+evidence: tools/ai/code-mode-phase2-guards.md sha256=9e29378348442dff68b7202bffe1d5253522583986829f7c904e35e6bd2ef648
 
 ** S1.3 Nested-call budgets, tool-host crash and hang never yield a complete result
-pending
+#+TIMEOUT: 120
+cmd: python3 -m unittest discover -s tests -p test_code_mode_broker.py 2>&1 | tee /dev/stderr | grep -qE '^OK$'
 
 ** S1.4 Existing Phase 1 supervisor and ERT tests still pass
-pending
+#+TIMEOUT: 120
+cmd: python3 -m unittest discover -s tests -p test_code_mode_supervisor.py 2>&1 | tee /dev/stderr | grep -qE '^OK$'
+#+TIMEOUT: 120
+cmd: emacs -Q --batch --eval '(setq load-prefer-newer t)' -L . -L tests -l tests/anvil-code-mode-test.el -f ert-run-tests-batch-and-exit
 
 ** S1.5 anvil-skill returns a correct answer inside a Codex workspace-write sandbox
 #+NOTE: Split out of S0.2 on 2026-12-22, when all six shell-skill runs failed. Known red.
@@ -39,7 +46,8 @@ pending
 cmd: "$CODEX_BIN" sandbox -c 'sandbox_mode="workspace-write"' -- code-mode/bin/anvil-skill definition-callers tests/fixtures/code-mode/source.el sample --state-root .lane-tmp/anvil-skill | grep -q '"complete":true'
 
 ** S1.6 Tasks d, e, f and control give the frozen answers through real stdio MCP
-pending
+#+TIMEOUT: 180
+cmd: python3 -m unittest discover -s tests -p test_doc64_phase2_e2e.py 2>&1 | tee /dev/stderr | grep -qE '^OK$'
 
 * S2 Live go or no-go
 

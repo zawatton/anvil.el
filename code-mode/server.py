@@ -23,12 +23,23 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import broker  # noqa: E402
 CATALOG = json.loads((HERE / 'api.json').read_text())
 REVISION = hashlib.sha256((HERE/'api.json').read_bytes() + (HERE/'worker.el').read_bytes() + (HERE/'api.el').read_bytes()).hexdigest()
-POLICY = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+POLICY = hashlib.sha256(b''.join(hashlib.sha256((HERE/name).read_bytes()).digest() for name in
+                                 ('server.py','broker.py','policy.py','tool_host.py','tool-host.el'))).hexdigest()
+DESCRIPTION_BYTES = 2400
+NESTED_HELP = '\n'.join([
+    'Programs may call read-only tools on granted roots; paths are "ROOT:relative". '
+    'JSON tools return data, others strings; failures signal errors. (anvil-api-search "text") gives docs.',
+    *(entry['signature'] for entry in CATALOG if entry.get('tool')),
+    'file-read text: (plist-get (car (read-from-string R)) :content). Data is alists and vectors: git-log rows have '
+    'hash, date, author, subject; git-diff-names is a vector of paths; defs-search rows have kind, name, file, line, end-line. '
+    'List all files: git-diff-names :from "4b825dc642cb6eb9a060e54bf8d69288fbee4904" (the empty tree) :to "HEAD".'])
 TOOLS = [
  {'name':'anvil-code-run',
-  'description':'One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Skills use a fixed 16384-byte reply budget and 30-second deadline; omit output_bytes and deadline. Complete results include complete:true; unknown counts are null and need no follow-up.',
+  'description':'One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Skills use a fixed 16384-byte reply budget and 30-second deadline; omit output_bytes and deadline. Complete results include complete:true; unknown counts are null and need no follow-up.\n'+NESTED_HELP,
   'inputSchema':{'type':'object','properties':{'skill':{'type':'string','enum':['gate-summary','regexp-census','definition-callers']},'handle':{'type':'string'},'symbol':{'type':'string'},'program':{'type':'string','maxLength':32768},'workspace':{'type':'string'},'expected_revision':{'type':'string'},'output_bytes':{'type':'integer','description':'Program only: 512–16384 bytes. Ignored for skills; omit.'},'deadline':{'type':'integer','description':'Program only: 1–30 seconds. Ignored for skills; omit.'}},'additionalProperties':False}}]
 
 class RequestError(ValueError):
@@ -128,6 +139,9 @@ class Server:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.root.is_symlink() or self.root.stat().st_mode & 0o077:
             raise ValueError('state_root must be private (0700)')
+        self.nested = 'roots' in config
+        self.roots = broker.exported_roots(config, self.root)
+        self.budgets = broker.budgets(config)
         self.input_hashes = {}
         for handle, grant in config.get('inputs',{}).items():
             if grant.get('export') is True:
@@ -135,7 +149,7 @@ class Server:
                 path=path.parent.resolve()/path.name
                 if path.is_file() and not path.is_symlink():
                     self.input_hashes[handle]=hashlib.sha256(path.read_bytes()).hexdigest()
-        self.owner = hashlib.sha256((encode(config)+encode(self.input_hashes)).encode()).hexdigest()
+        self.owner = hashlib.sha256((encode(config)+encode(self.input_hashes)+encode(self.roots)).encode()).hexdigest()
 
     def revoke(self, workspace):
         if not re.fullmatch('[a-f0-9]{32}',workspace):
@@ -144,8 +158,18 @@ class Server:
         if target.is_symlink(): raise ValueError('invalid workspace')
         if target.exists(): shutil.rmtree(target)
 
+    def tools(self):
+        """TOOLS with the granted root names, never their paths."""
+        if not self.roots:
+            return TOOLS
+        text = TOOLS[0]['description'] + '\nRoots: ' + ', '.join(sorted(self.roots))
+        return [dict(TOOLS[0], description=text.encode()[:DESCRIPTION_BYTES].decode(errors='ignore'))]
+
     def prune(self):
         for target in self.root.iterdir():
+            # A killed server can leave a tool host scratch behind.
+            if re.fullmatch('host-[a-f0-9]{16}',target.name) and time.time()-target.stat().st_mtime>86400:
+                shutil.rmtree(target)
             if re.fullmatch('[a-f0-9]{32}',target.name) and not target.is_symlink() and time.time()-target.stat().st_mtime>86400:
                 with (target/'lock').open('w') as lock:
                     try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -225,9 +249,15 @@ class Server:
         rd.mkdir(mode=0o700)
         inputs=rd/'inputs'; inputs.mkdir(mode=0o700)
         scratch=ws/'files'; scratch.mkdir(mode=0o700,exist_ok=True)
-        for name in ('result','truncated'):
+        for name in ('result','truncated','nested-error'):
             (scratch/name).unlink(missing_ok=True)
-        req=rd/'request.json'; req.write_text(encode({'program':program,'output_bytes':cap}))
+        request={'program':program,'output_bytes':cap}
+        channel=None
+        if self.nested:
+            request['nested']=True
+            channel=broker.Broker(self.roots,self.budgets,self.root/('host-'+run),
+                                  rd/'journal.jsonl',start+deadline)
+        req=rd/'request.json'; req.write_text(encode(request))
         status='confinement-unavailable'; output=''; truncated=False
         fd=None
         try:
@@ -284,10 +314,14 @@ class Server:
                 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
                 os.umask(0o077)
             with (rd/'stderr').open('wb') as err:
-                proc=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=err,
+                proc=subprocess.Popen(cmd,stdin=subprocess.PIPE if channel else subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE,stderr=err,
                                       start_new_session=True,pass_fds=(fd,),preexec_fn=limits,env={})
                 sel=selectors.DefaultSelector(); sel.register(proc.stdout,selectors.EVENT_READ)
-                captured=0; checked=time.monotonic()
+                captured=0; checked=time.monotonic(); writing=False
+                if channel:
+                    os.set_blocking(proc.stdin.fileno(),False)
+                    os.set_blocking(proc.stdout.fileno(),False)
                 try:
                     while proc.poll() is None:
                         if time.monotonic()-start>deadline:
@@ -296,18 +330,36 @@ class Server:
                             checked=time.monotonic()
                             if not disk_budget(ws):
                                 status='resource-limit'; break
+                        if channel and writing != bool(channel.output):
+                            writing = not writing
+                            if writing: sel.register(proc.stdin,selectors.EVENT_WRITE)
+                            else: sel.unregister(proc.stdin)
                         for key,_ in sel.select(.02):
+                            if key.fileobj is proc.stdin:
+                                channel.flush(key.fd); continue
                             data=os.read(key.fileobj.fileno(),4096)
                             if not data: sel.unregister(key.fileobj)
-                            captured+=len(data)
+                            captured+=channel.feed(data) if channel else len(data)
                         if captured>cap:
                             status='output-truncated'; truncated=True; break
                     else:
                         status='ok' if proc.returncode==0 else ('resource-limit' if proc.returncode<0 else 'worker-crash')
+                        if channel:
+                            # Frames still in the pipe count as much as earlier ones.
+                            try:
+                                while data:=os.read(proc.stdout.fileno(),4096):
+                                    captured+=channel.feed(data)
+                            except BlockingIOError: pass
+                            captured+=channel.finish()
+                            if captured>cap:
+                                status='output-truncated'; truncated=True
+                except broker.Fatal as fatal:
+                    status=fatal.status
                 finally:
                     try: os.killpg(proc.pid,signal.SIGKILL)
                     except ProcessLookupError: pass
                     proc.wait(); proc.stdout.close(); sel.close()
+                    if proc.stdin: proc.stdin.close()
             result=scratch/'result'
             if status=='worker-crash' and proc.returncode>0 and not os.path.lexists(result):
                 # bwrap reports its own setup failures before the worker starts.
@@ -325,9 +377,22 @@ class Server:
             status='confinement-unavailable'
         finally:
             if fd is not None: os.close(fd)
+            if channel: channel.close()
         # Errors never reflect program/input/stderr. Entire JSON envelope is bounded.
         envelope=dict(status=status,workspace=ws.name,output=output,truncated=truncated,
                       duration_ms=round((time.monotonic()-start)*1000))
+        if channel and channel.calls:
+            envelope['nested_calls']=channel.calls
+            if channel.failed: envelope['nested_failed']=channel.failed
+        if channel and status=='worker-error':
+            # The worker only names one of its own failed calls; the text is ours.
+            marker=scratch/'nested-error'
+            try:
+                # The worker owns this path: never follow it or wait on a FIFO.
+                if marker.is_file() and not marker.is_symlink():
+                    with marker.open('rb') as f: failure=channel.errors.get(int(f.read(8)))
+                    if failure: envelope['nested_error']=failure
+            except (OSError,ValueError): pass
         while len(encode(envelope).encode())>cap:
             envelope['output']=envelope['output'][:max(0,len(envelope['output'])-128)]
             envelope['truncated']=True
@@ -339,6 +404,9 @@ class Server:
                 'policy-denied':'Ask the owner to check the configured export grant and immutable input snapshot.',
                 'confinement-unavailable':'Ask the owner to check bubblewrap, seccomp and the runtime; do not retry the program.',
                 'timeout':'Reduce the program work; built-in summaries accept deadline up to 30 seconds.',
+                'nested-budget':'Nested call or byte budget exceeded; make fewer or smaller calls, for example page with limit.',
+                'nested-violation':'The program broke the call channel; use the anvil-api wrappers and do not write to stdout.',
+                'nested-host':'The tool host failed; report it to the owner if it repeats.',
             }.get(status,'Inspect status; do not treat this output as a complete result.')
             if envelope['truncated']:
                 envelope['next']='Output incomplete. Increase output_bytes to 16384, or aggregate/filter the program result.'
@@ -383,7 +451,7 @@ def main():
             if len(str(rid))>40: raise ValueError('id limit')
             if method=='initialize':
                 result={'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':args.server_id,'version':'1'}}
-            elif method=='tools/list': result={'tools':TOOLS}
+            elif method=='tools/list': result={'tools':server.tools()}
             elif method=='tools/call':
                 params=request['params']; value=server.call(params['name'],params.get('arguments',{}))
                 result={'content':[{'type':'text','text':encode(value)}]}
