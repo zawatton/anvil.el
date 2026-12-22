@@ -17,7 +17,6 @@ import resource
 import secrets
 import selectors
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -281,7 +280,7 @@ class Server:
                     raise ValueError('input changed; restart server')
             fd=seccomp()
             emacs=Path(shutil.which('emacs') or '/unavailable-emacs').resolve()
-            cmd=[*confine.launcher(),'--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
+            cmd=['--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
                  '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
                  '--ro-bind','/usr/lib','/usr/lib','--symlink','usr/lib','/lib',
                  '--ro-bind','/usr/lib64','/usr/lib64','--symlink','usr/lib64','/lib64',
@@ -296,7 +295,7 @@ class Server:
                 dump=Path(self.config['nelisp_dump']).resolve(strict=True)
                 # Only the executable and dump enter the runtime profile, never
                 # the owner checkout. Keep the dump's executable-relative layout.
-                cmd=[*confine.launcher(),'--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
+                cmd=['--die-with-parent','--new-session','--cap-drop','ALL','--clearenv',
                      '--setenv','HOME','/workspace','--setenv','LC_ALL','C.UTF-8',
                      '--ro-bind','/usr/lib','/usr/lib','--symlink','usr/lib','/lib',
                      '--ro-bind','/usr/lib64','/usr/lib64','--symlink','usr/lib64','/lib64',
@@ -315,9 +314,8 @@ class Server:
                 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
                 os.umask(0o077)
             with (rd/'stderr').open('wb') as err:
-                proc=subprocess.Popen(cmd,stdin=subprocess.PIPE if channel else subprocess.DEVNULL,
-                                      stdout=subprocess.PIPE,stderr=err,
-                                      start_new_session=True,pass_fds=(fd,),preexec_fn=limits,env={})
+                proc,init=confine.spawn(cmd,start+deadline,stdin=subprocess.PIPE if channel else subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE,stderr=err,pass_fds=(fd,),preexec_fn=limits)
                 sel=selectors.DefaultSelector(); sel.register(proc.stdout,selectors.EVENT_READ)
                 captured=0; checked=time.monotonic(); writing=False
                 if channel:
@@ -357,9 +355,9 @@ class Server:
                 except broker.Fatal as fatal:
                     status=fatal.status
                 finally:
-                    try: os.killpg(proc.pid,signal.SIGKILL)
-                    except ProcessLookupError: pass
-                    proc.wait(); proc.stdout.close(); sel.close()
+                    # The workspace must be quiet before its result is read or removed.
+                    confine.stop(proc,init)
+                    proc.stdout.close(); sel.close()
                     if proc.stdin: proc.stdin.close()
             result=scratch/'result'
             if status=='worker-crash' and proc.returncode>0 and not os.path.lexists(result):

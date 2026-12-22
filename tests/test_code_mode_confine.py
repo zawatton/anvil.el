@@ -2,9 +2,11 @@
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -53,6 +55,28 @@ class LauncherTest(unittest.TestCase):
             self.assertFalse((root / 'ran').exists())
         self.assertEqual(result['status'], 'confinement-unavailable')
         self.assertNotIn('secret-detail', json.dumps(result))
+
+
+class StopTest(unittest.TestCase):
+    def test_nothing_in_the_sandbox_outlives_stop(self):
+        # Many members make a stop that does not wait for them visible.
+        script = 'for i in $(seq 40); do sleep 60 & done; echo up; wait'
+        for prefix in (confine.DIRECT, confine.NESTED):
+            for _ in range(5):
+                with self.subTest(prefix=prefix[0]), \
+                        patch('confine.launcher', return_value=prefix):
+                    process, init = confine.spawn(
+                        ['--die-with-parent', '--ro-bind', '/', '/', '--proc', '/proc',
+                         '--dev', '/dev', 'bash', '-c', script],
+                        time.monotonic() + 10, stdout=subprocess.PIPE)
+                    self.assertEqual(process.stdout.readline(), b'up\n')
+                    watch = os.dup(init)
+                    confine.stop(process, init)
+                    process.stdout.close()
+                    # The pidfd is readable only once the whole pid namespace is gone.
+                    gone = select.select([watch], [], [], 0)[0]
+                    os.close(watch)
+                    self.assertTrue(gone)
 
 
 if __name__ == '__main__':

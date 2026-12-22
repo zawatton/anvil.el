@@ -50,7 +50,7 @@ def descendants(pid):
                 command = (entry / 'cmdline').read_bytes().replace(b'\0', b' ')
             except OSError:
                 continue
-            if fields[0] != 'Z':
+            if fields[0] not in 'ZX':
                 parents[int(entry.name)] = int(fields[1]), command.decode(errors='replace')
     found, pending = {}, [pid]
     while pending:

@@ -77,7 +77,8 @@ def alive(key):
         fields = Path(f'/proc/{key[0]}/stat').read_text().rsplit(')', 1)[1].split()
     except OSError:
         return False
-    return fields[19] == key[1] and fields[0] != 'Z'
+    # Z is a zombie; X is one being reaped at this moment.
+    return fields[19] == key[1] and fields[0] not in 'ZX'
 
 
 class Base(unittest.TestCase):
@@ -594,9 +595,10 @@ class Failures(Base):
     def test_spawn_keeps_the_deadline(self):
         host = self.host({}, start=False)
         # A launcher that never reports its child must not be waited for.
-        host._mounts = (['/bin/sh', '-c', 'exec sleep 8'], '/bin/true')
+        host._mounts = ([], '/bin/true')
         start = time.monotonic()
-        process, init = host._spawn([], start + 0.5)
+        with mock.patch('confine.launcher', return_value=['/bin/sh', '-c', 'exec sleep 8']):
+            process, init = host._spawn([], start + 0.5)
         process.kill()
         process.wait()
         self.assertIsNone(init)

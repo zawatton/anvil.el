@@ -14,7 +14,6 @@ import re
 import resource
 import selectors
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -289,7 +288,7 @@ class ToolHost:
         for number, (key, value) in enumerate(GIT_OVERRIDES):
             env[f'GIT_CONFIG_KEY_{number}'] = key
             env[f'GIT_CONFIG_VALUE_{number}'] = value
-        args = [*confine.launcher(), '--die-with-parent', '--new-session',
+        args = ['--die-with-parent', '--new-session',
                 '--cap-drop', 'ALL', '--clearenv']
         for key, value in env.items():
             args += ['--setenv', key, value]
@@ -321,34 +320,11 @@ class ToolHost:
         """Start Emacs under the host confinement.  Return (process, init pidfd)."""
         args, emacs = self._mounts
         policy_fd = seccomp()
-        read_end, write_end = os.pipe()
         try:
-            command = [*args, '--seccomp', str(policy_fd), '--info-fd', str(write_end),
-                       emacs, *emacs_args]
-            process = subprocess.Popen(command, start_new_session=True, env={},
-                                       pass_fds=(policy_fd, write_end),
-                                       preexec_fn=_limits, **streams)
+            return confine.spawn([*args, '--seccomp', str(policy_fd), emacs, *emacs_args], deadline,
+                                 pass_fds=(policy_fd,), preexec_fn=_limits, **streams)
         finally:
             os.close(policy_fd)
-            os.close(write_end)
-        init = None
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(read_end, selectors.EVENT_READ)
-                info = b''
-                while (not info.rstrip().endswith(b'}')
-                       and selector.select(max(0, deadline - time.monotonic()))):
-                    data = os.read(read_end, 4096)
-                    if not data:
-                        break
-                    info += data
-            # The pid namespace's init exits only after all its members have.
-            init = os.pidfd_open(json.loads(info)['child-pid'])
-        except (ValueError, KeyError, OSError):
-            pass  # bwrap failed during setup; the caller sees end of file
-        finally:
-            os.close(read_end)
-        return process, init
 
     # -- protocol -------------------------------------------------------------
 
@@ -451,20 +427,7 @@ class ToolHost:
         process, self.proc = self.proc, None
         init, self._init = self._init, None
         if process is not None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+            confine.stop(process, init)
             for stream in (process.stdin, process.stdout):
                 if stream:
                     stream.close()
-        if init is not None:
-            try:
-                signal.pidfd_send_signal(init, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            with selectors.DefaultSelector() as selector:
-                selector.register(init, selectors.EVENT_READ)
-                selector.select(5)
-            os.close(init)
