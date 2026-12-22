@@ -27,7 +27,8 @@
           "type": "string"
         },
         "expected_revision": {
-          "type": "string"
+          "type": "string",
+          "description": "Hash of this tool API, not a git revision; omit."
         },
         "output_bytes": {
           "type": "integer",
