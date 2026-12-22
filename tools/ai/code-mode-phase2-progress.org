@@ -52,16 +52,16 @@ cmd: python3 -m unittest discover -s tests -p test_doc64_phase2_e2e.py 2>&1 | te
 * S2 Live go or no-go
 
 ** S2.1 Three arms have at least five graded cold runs per task, with total and uncached tokens recorded
-pending
+cmd: python3 benchmarks/doc64/phase2/live.py report --json benchmarks/doc64/phase2/live-results-2026-12-22.json | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks']; assert all(a['completed']>=5 for v in t.values() for a in v['arms'].values())"
 
 ** S2.2 Every anvil-code-run answer is correct
-pending
+cmd: python3 benchmarks/doc64/phase2/live.py report --json benchmarks/doc64/phase2/live-results-2026-12-22.json | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks']; c={k:v['arms']['code-run'] for k,v in t.items()}; b={k:v['baseline']['input']['median'] for k,v in t.items()}; assert all(x['correct']==x['runs'] for x in c.values())"
 
 ** S2.3 Median total input tokens are at least 20% below the better other arm on two of three tasks
-pending
+cmd: python3 benchmarks/doc64/phase2/live.py report --json benchmarks/doc64/phase2/live-results-2026-12-22.json | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks']; c={k:v['arms']['code-run'] for k,v in t.items()}; b={k:v['baseline']['input']['median'] for k,v in t.items()}; assert sum(k!='control' and c[k]['input'] is not None and c[k]['input']<=.8*b[k] for k in c)>=2"
 
 ** S2.4 No task costs over 10% more than the better other arm, with a median of at most 4 calls
-pending
+cmd: python3 benchmarks/doc64/phase2/live.py report --json benchmarks/doc64/phase2/live-results-2026-12-22.json | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks']; c={k:v['arms']['code-run'] for k,v in t.items()}; b={k:v['baseline']['input']['median'] for k,v in t.items()}; assert all(c[k]['input'] is not None and c[k]['input']<=1.1*b[k] and c[k]['calls']<=4 for k in c)"
 
 ** S2.5 The owner has a recorded GO or NO-GO decision; required explicitly if total and uncached tokens disagree
 pending

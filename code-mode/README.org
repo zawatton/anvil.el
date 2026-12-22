@@ -100,6 +100,9 @@ experimental backend, not evidence of native/fallback route coverage.
 
 * Calling Anvil tools from a program (Phase 2)
 
+Experimental. Do not choose it to save tokens when a shell is available: in the 2026-12-22 trial it cost more than a
+shell on the multi-file tasks (benchmarks/doc64/phase2/results.org).
+
 Grant directories in the config, then call the eight read-only tools as Elisp functions:
 
 #+begin_src json
