@@ -65,6 +65,9 @@ scratch directory out of reach of the file tools."
     (tool-host--check-paths (alist-get 'arguments params))
     (when (and (member name '("defs-search" "defs-references"))
                (not tool-host--indexed))
+      ;; This index dies with the host, so it never needs to reach the disk.
+      ;; Syncing after each file took most of a 30-second run on slow disks.
+      (anvil-defs--execute (anvil-defs--ensure-db) "PRAGMA synchronous = OFF")
       (anvil-defs-index-rebuild)
       (setq tool-host--indexed t))
     (anvil-server-process-jsonrpc json "emacs-eval")))

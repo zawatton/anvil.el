@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = ('test_code_mode_*.py', 'test_doc64_*.py')
 MEMORY = 8 * 1024 ** 3
 TIMEOUT = 300
-# Real tasks under the product's 30-second deadline: do not make them share CPUs.
+# Real tasks under the product's 30-second deadline: do not make them share the machine.
 SOLO = 'test_doc64_phase2_e2e.py'
 
 
