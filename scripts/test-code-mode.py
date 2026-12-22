@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run every code-mode Python suite in parallel; a skipped test is a failure.
+"""Run every code-mode Python suite, most in parallel; a skipped test is a failure.
 
 Needs Linux with bubblewrap, libseccomp, GNU Emacs, git, and the full history.
 """
@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = ('test_code_mode_*.py', 'test_doc64_*.py')
 MEMORY = 8 * 1024 ** 3
 TIMEOUT = 300
+# Real tasks under the product's 30-second deadline: do not make them share CPUs.
+SOLO = 'test_doc64_phase2_e2e.py'
 
 
 def limit_memory():
@@ -48,8 +50,12 @@ def main():
         # The defaults are one owner's lanes. Elsewhere any CPUs will do.
         os.environ.setdefault('ANVIL_LANE_CPUS', ','.join(map(str, sorted(cpus)[:4])))
     paths = sorted(path for pattern in PATTERNS for path in (ROOT / 'tests').glob(pattern))
+    os.environ['E2E_VERBOSE'] = '1'
+    results = [run(path) for path in paths if path.name == SOLO]
+    for *_, output in results:
+        print(*re.findall(r"^\w+ \{.*'duration_ms': \d+", output, re.M), sep='\n')
     with ThreadPoolExecutor(min(4, len(os.sched_getaffinity(0)))) as pool:
-        results = list(pool.map(run, paths))
+        results += pool.map(run, [path for path in paths if path.name != SOLO])
     for name, passed, tests, seconds, output in results:
         if not passed:
             print(f'===== {name}\n{output}')
