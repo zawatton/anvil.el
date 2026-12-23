@@ -74,6 +74,14 @@ expressions to `:write')."
   :type 'integer
   :group 'anvil-worker)
 
+(defcustom anvil-worker-eager-spawn t
+  "Whether `anvil-worker-enable' should pre-spawn every worker.
+When nil, each lane starts its first worker on demand and health
+checks ignore workers that have never been requested.  Explicit
+`anvil-worker-spawn' and pool reset commands remain eager."
+  :type 'boolean
+  :group 'anvil-worker)
+
 (defcustom anvil-worker-batch-warmup-expressions
   '("(require 'org)"
     "(require 'cl-lib)"
@@ -158,7 +166,26 @@ probing daemon indefinitely."
   :group 'anvil-worker)
 
 (defcustom anvil-worker-spawn-wait 5
-  "Max seconds to wait for a freshly spawned worker."
+  "Max aggregate seconds to start workers for one dispatch.
+Startup waits and their liveness probes share this single deadline."
+  :type 'integer
+  :group 'anvil-worker)
+
+(defcustom anvil-worker-spawn-grace 45
+  "Seconds after spawning a worker before it may be respawned.
+Guards against the health timer (or overlapping `anvil-enable'
+calls) spawning a same-named twin daemon while a previous spawn
+is still starting up; twins fight over one socket path and orphan
+each other."
+  :type 'integer
+  :group 'anvil-worker)
+
+(defcustom anvil-worker-hung-check-limit 3
+  "Consecutive failed full probes before killing a connectable worker.
+A worker is counted only when its cheap socket/PID probe still
+succeeds, its bounded `emacsclient' probe fails, and it is not
+marked busy.  Only worker processes spawned and still owned by
+this Emacs may be killed."
   :type 'integer
   :group 'anvil-worker)
 
@@ -425,7 +452,7 @@ how often the classifier hits each bucket vs. falls back."
 Each worker plist carries:
   :lane LANE   :index INT     :name STRING
   :server-file PATH
-  :busy  BOOLEAN
+  :busy BOOLEAN   :demanded BOOLEAN
   :last-state alive|dead|nil")
 
 (defvar anvil-worker--health-timer nil
@@ -478,12 +505,19 @@ Each worker plist carries:
         (coding-system-for-write 'utf-8-unix))
     (write-region line nil anvil-worker-lifecycle-log 'append 'no-message)))
 
-(defun anvil-worker--generate-init-file ()
+(defun anvil-worker--generate-init-file (&optional socket-dir)
   "Generate a minimal init file for worker daemons.
 Always regenerates.  A cached file can go stale when anvil itself
 moves on disk (the previous path gets baked into `load-path'), so
 we unconditionally rewrite from the current `locate-library'
-result.  Signals if `anvil-server' cannot be located."
+result.  Signals if `anvil-server' cannot be located.
+
+SOCKET-DIR, when non-nil, is the directory in which the worker
+must bind its server socket — the directory the pool's cached
+server-file paths point into.  Without it a -Q worker binds in
+the default socket directory, which need not match where the
+pool looks (the user may have customized `server-socket-dir'
+after the pool was initialised)."
   (let* ((init-file (expand-file-name "anvil-worker-init.el"
                                       user-emacs-directory))
          (located (locate-library "anvil-server"))
@@ -492,6 +526,12 @@ result.  Signals if `anvil-server' cannot be located."
       (error "anvil-worker: cannot locate anvil-server in load-path"))
     (with-temp-buffer
       (insert ";;; anvil-worker-init.el --- Auto-generated -*- lexical-binding: t; -*-\n\n")
+      (when socket-dir
+        (insert "(require 'server)\n")
+        (insert (format "(setq server-use-tcp %S)\n" server-use-tcp))
+        (insert (format "(setq %s %S)\n\n"
+                        (if server-use-tcp 'server-auth-dir 'server-socket-dir)
+                        socket-dir)))
       (insert (format "(add-to-list 'load-path %S)\n" anvil-dir))
       (insert "(require 'anvil-server)\n")
       (insert "(require 'anvil-server-commands)\n\n")
@@ -517,18 +557,26 @@ result.  Signals if `anvil-server' cannot be located."
 (defun anvil-worker--init-pool ()
   "(Re-)initialise the lane-keyed pool plist from the configured sizes.
 Resets the per-lane dispatch indices."
+  (anvil-worker--health-cancel)
   (setq anvil-worker--pool nil)
   (dolist (lane anvil-worker--lanes)
     (let* ((size (anvil-worker--lane-size lane))
            (vec  (make-vector size nil)))
       (dotimes (i size)
-        (aset vec i
-              (list :lane lane
-                    :index i
-                    :name (anvil-worker--name lane i)
-                    :server-file (anvil-worker--server-file lane i)
-                    :busy nil
-                    :last-state nil)))
+        (let ((name (anvil-worker--name lane i)))
+          (aset vec i
+                (list :lane lane
+                      :index i
+                      :name name
+                      :server-file (anvil-worker--server-file lane i)
+                      :busy nil
+                      :demanded
+                      (and (or (gethash name anvil-worker--spawn-times)
+                               (gethash name anvil-worker--owned-processes))
+                           t)
+                      :hung-checks 0
+                      :hung-unowned-logged nil
+                      :last-state nil))))
       (setq anvil-worker--pool
             (plist-put anvil-worker--pool lane vec))))
   (setq anvil-worker--dispatch-index (list :read 0 :write 0 :batch 0)))
@@ -536,39 +584,48 @@ Resets the per-lane dispatch indices."
 ;;; Worker lifecycle
 
 (defun anvil-worker--emacsclient-server-args (server-file)
-  "Return the `emacsclient' option list to address SERVER-FILE.
+  "Return `emacsclient' options for SERVER-FILE, disabling fallback editors.
 Uses `-f' (TCP authentication file) when `server-use-tcp' is
 non-nil, and `-s' (Unix socket name) otherwise.  Required because
 emacsclient on Emacs.app / Emacs 31 enforces this distinction —
 passing `-f' to a Unix socket fails with \"error accessing server
 file\" (issue #16)."
   (if server-use-tcp
-      (list "-f" server-file)
-    (list "-s" server-file)))
+      (list "-a" "false" "-f" server-file)
+    (list "-a" "false" "-s" server-file)))
 
-(defun anvil-worker--probe-emacsclient (server-file)
+(defun anvil-worker--probe-emacsclient (server-file &optional dispatch-deadline)
   "Return non-nil if `emacsclient' liveness probe on SERVER-FILE exits 0 in time.
 The probe is run asynchronously via `make-process' and hard-killed
 after `anvil-worker-alive-check-timeout' seconds.  This prevents a
 stale SERVER-FILE pointing at a reused TCP port from blocking the
-caller indefinitely."
-  (let* ((buf (generate-new-buffer " *anvil-worker-probe*"))
-         (proc (make-process
-                :name "anvil-worker-probe"
-                :buffer buf
-                :command (append (list "emacsclient")
-                                 (anvil-worker--emacsclient-server-args
-                                  server-file)
-                                 (list "-e" "t"))
-                :noquery t
-                :connection-type 'pipe))
-         (deadline (+ (float-time) anvil-worker-alive-check-timeout))
+caller indefinitely.  Optional DISPATCH-DEADLINE is an absolute
+`float-time' deadline shared with the caller."
+  (let* ((started (float-time))
+         (deadline (if dispatch-deadline
+                       (min (+ started anvil-worker-alive-check-timeout)
+                            dispatch-deadline)
+                     (+ started anvil-worker-alive-check-timeout)))
+         (buf nil)
+         (proc nil)
          (alive nil))
     (unwind-protect
-        (progn
+        (when (< (float-time) deadline)
+          (setq buf (generate-new-buffer " *anvil-worker-probe*"))
+          (setq proc
+                (make-process
+                 :name "anvil-worker-probe"
+                 :buffer buf
+                 :command (append (list "emacsclient")
+                                  (anvil-worker--emacsclient-server-args
+                                   server-file)
+                                  (list "-e" "t"))
+                 :noquery t
+                 :connection-type 'pipe))
           (while (and (process-live-p proc)
                       (< (float-time) deadline))
-            (accept-process-output proc 0.1 nil t))
+            (accept-process-output
+             proc (min 0.1 (max 0.0 (- deadline (float-time)))) nil t))
           (if (process-live-p proc)
               (progn
                 (delete-process proc)
@@ -576,8 +633,9 @@ caller indefinitely."
                  'probe-timeout
                  (format "%s >%.1fs"
                          (file-name-nondirectory server-file)
-                         anvil-worker-alive-check-timeout)))
+                         (max 0.0 (- deadline started)))))
             (setq alive (= 0 (process-exit-status proc)))))
+      (when (and proc (process-live-p proc)) (delete-process proc))
       (when (buffer-live-p buf) (kill-buffer buf)))
     alive))
 
@@ -595,28 +653,64 @@ Emacs server files start with `HOST:PORT PID' on line one."
 (defun anvil-worker--server-file-stale-p (server-file)
   "Return non-nil if SERVER-FILE no longer points at a live server.
 TCP auth files are checked via the recorded PID.  Local socket
-servers are checked via `server-running-p' on the socket basename."
+servers are probed by connecting to SERVER-FILE itself.  The
+probe must not re-derive the path from the socket's basename and
+the current `server-socket-dir': the pool cached SERVER-FILE at
+initialisation, and if `server-socket-dir' changed since (users
+customize it at any point during init), a name-based check would
+look in the wrong directory and condemn every healthy worker —
+deleting live sockets and orphaning the daemons behind them."
   (if server-use-tcp
-      (let ((pid (anvil-worker--server-file-pid server-file)))
+      (let* ((pid (anvil-worker--server-file-pid server-file))
+             (attributes (and pid (condition-case nil
+                                      (process-attributes pid)
+                                    (error '((unknown . t))))))
+             (comm (alist-get 'comm attributes))
+             (start (alist-get 'start attributes)))
         (or (null pid)
-            (null (process-attributes pid))))
-    (not (server-running-p (file-name-nondirectory server-file)))))
+            (null attributes)
+            (and (eq system-type 'windows-nt)
+                 (stringp comm) (not (string-empty-p comm))
+                 (stringp anvil-worker-emacs-bin)
+                 (not (string-empty-p anvil-worker-emacs-bin))
+                 (cl-flet ((executable-name (name)
+                             (string-remove-suffix
+                              ".exe" (downcase (file-name-nondirectory
+                                                (subst-char-in-string ?\\ ?/ name))))))
+                   (not (equal (executable-name comm)
+                               (executable-name anvil-worker-emacs-bin)))))
+            (and start
+                 (ignore-errors
+                   (time-less-p
+                    (file-attribute-modification-time (file-attributes server-file))
+                    start)))))
+    (condition-case nil
+        (progn
+          (delete-process
+           (make-network-process
+            :name "anvil-worker-stale-check"
+            :family 'local :server nil :noquery t
+            :service server-file))
+          nil)
+      (file-error t))))
 
-(defun anvil-worker--worker-alive-p (worker)
+(defun anvil-worker--worker-alive-p (worker &optional deadline)
   "Return non-nil if WORKER plist is reachable.
 Performs the same cheap checks as `anvil-worker--quick-alive-p'
 followed by a bounded `emacsclient' probe, and deletes a stale
-server file as a side-effect."
-  (let ((server-file (plist-get worker :server-file)))
-    (cond
-     ((not (file-exists-p server-file)) nil)
-     ((anvil-worker--server-file-stale-p server-file)
-      (ignore-errors (delete-file server-file))
-      (anvil-worker--log
-       'stale-server-file
-       (file-name-nondirectory server-file))
-      nil)
-     (t (anvil-worker--probe-emacsclient server-file)))))
+server file as a side-effect.  Optional DEADLINE is an absolute
+`float-time' deadline shared with the caller."
+  (when (or (null deadline) (< (float-time) deadline))
+    (let ((server-file (plist-get worker :server-file)))
+      (cond
+       ((not (file-exists-p server-file)) nil)
+       ((anvil-worker--server-file-stale-p server-file)
+        (ignore-errors (delete-file server-file))
+        (anvil-worker--log
+         'stale-server-file
+         (file-name-nondirectory server-file))
+        nil)
+       (t (anvil-worker--probe-emacsclient server-file deadline))))))
 
 (defun anvil-worker-alive-p (&optional index lane)
   "Return non-nil if worker at INDEX (default 0) of LANE (default :read) is alive.
@@ -658,10 +752,10 @@ its server socket before we start firing `emacsclient' at it."
   "Fast, non-blocking alive check for WORKER.
 Unlike `anvil-worker--worker-alive-p', this never spawns an
 `emacsclient' probe — it only checks file existence plus cheap
-liveness (`server-running-p' for local sockets, PID parsing for
-TCP auth files).  Returns non-nil when the server file exists and
-still points at a live server.  Deletes stale server files as a side
-effect."
+liveness (a direct connect probe on the cached socket path for
+local sockets, PID parsing for TCP auth files).  Returns non-nil
+when the server file exists and still points at a live server.
+Deletes stale server files as a side effect."
   (let ((server-file (plist-get worker :server-file)))
     (cond
      ((not (file-exists-p server-file)) nil)
@@ -673,37 +767,117 @@ effect."
       nil)
      (t t))))
 
+(defvar anvil-worker--spawn-times)
+
+(defvar anvil-worker--owned-processes (make-hash-table :test #'equal)
+  "Worker name → live process object spawned by this Emacs.
+An exact process object is required before health recovery may
+send a signal; a connectable socket alone never authorizes a kill.")
+
+(defvar anvil-worker--kill-in-progress nil
+  "Non-nil while `anvil-worker-kill' is shutting down the pool.
+This is dynamically bound so timer callbacks run from a bounded
+process wait cannot respawn a worker during shutdown.")
+
+(defun anvil-worker--forget-owned-process (name proc)
+  "Forget NAME only when it is still owned by process object PROC.
+Return non-nil when the mapping was removed.  Identity checking
+prevents shutdown cleanup from discarding a replacement process
+that acquired the same worker name."
+  (when (eq (gethash name anvil-worker--owned-processes) proc)
+    (remhash name anvil-worker--owned-processes)
+    t))
+
+(defun anvil-worker--terminate-owned-hung-worker (worker)
+  "Kill WORKER only when this Emacs still owns its live process object.
+Returns non-nil after sending SIGKILL.  An unowned connectable
+worker is left untouched and logged once per unresponsive episode."
+  (let* ((name (plist-get worker :name))
+         (proc (gethash name anvil-worker--owned-processes)))
+    (if (and (processp proc) (process-live-p proc))
+        (condition-case err
+            (let ((pid (process-id proc)))
+              (kill-process proc)
+              (anvil-worker--forget-owned-process name proc)
+              (remhash name anvil-worker--spawn-times)
+              (plist-put worker :hung-checks 0)
+              (plist-put worker :hung-unowned-logged nil)
+              (anvil-worker--log
+               'hung-killed
+               (format "%s pid=%d" name pid))
+              t)
+          (error
+           (anvil-worker--log
+            'hung-kill-failed
+            (format "%s: %s" name (error-message-string err)))
+           nil))
+      (unless (plist-get worker :hung-unowned-logged)
+        (plist-put worker :hung-unowned-logged t)
+        (anvil-worker--log
+         'hung-unowned
+         (format "%s has no live process owned by this Emacs" name)))
+      nil)))
+
+(defvar anvil-worker--spawn-times (make-hash-table :test #'equal)
+  "Worker name → `float-time' of the most recent spawn attempt.
+Keyed by name rather than stored in the worker plist so the
+record survives `anvil-worker--init-pool' discarding pool state.")
+
 (defun anvil-worker--spawn-worker (worker)
   "Spawn WORKER if not already alive.  Returns the start-process or nil.
-Uses `anvil-worker--quick-alive-p' (file + PID only, no probe)
-so the spawn path never blocks on `accept-process-output'.
-Batch-lane spawns also schedule a deferred warmup so common
-libraries are loaded before the first real dispatch."
-  (if (anvil-worker--quick-alive-p worker)
+Uses `anvil-worker--quick-alive-p' (a direct local-socket connect
+or TCP PID lookup, with no `emacsclient' subprocess) so the spawn
+path never blocks on `accept-process-output'.
+Respawns within `anvil-worker-spawn-grace' seconds of the last
+spawn are suppressed so a worker still loading its init file is
+not doubled by a same-named twin daemon.  Batch-lane spawns also
+schedule a deferred warmup so common libraries are loaded before
+the first real dispatch."
+  (if anvil-worker--kill-in-progress
       (progn
         (anvil-worker--log
-         'spawn-skipped
-         (format "%s already alive" (plist-get worker :name)))
+         'spawn-suppressed
+         (format "%s pool kill in progress" (plist-get worker :name)))
         nil)
-    (let* ((init-file (or anvil-worker-init-file
-                         (anvil-worker--generate-init-file)))
-           (name (plist-get worker :name))
-           (proc (start-process
-                  (format "anvil-worker-spawn-%s" name)
-                  (get-buffer-create (format " *%s*" name))
-                  anvil-worker-emacs-bin
-                  (concat "--fg-daemon=" name)
-                  "-Q"
-                  "-l" init-file)))
-      (set-process-query-on-exit-flag proc nil)
-      (anvil-worker--log
-       'spawn
-       (format "%s lane=%s pid=%d"
-               name
-               (anvil-worker--lane-name (plist-get worker :lane))
-               (process-id proc)))
-      (anvil-worker--maybe-schedule-warmup worker)
-      proc)))
+    (let* ((name (plist-get worker :name))
+           (last (gethash name anvil-worker--spawn-times)))
+      (cond
+       ((anvil-worker--quick-alive-p worker)
+        (anvil-worker--log
+         'spawn-skipped
+         (format "%s already alive" name))
+        nil)
+       ((and last (< (- (float-time) last) anvil-worker-spawn-grace))
+        (anvil-worker--log
+         'spawn-suppressed
+         (format "%s spawned %.1fs ago, within %ds grace"
+                 name (- (float-time) last) anvil-worker-spawn-grace))
+        nil)
+       (t
+        (puthash name (float-time) anvil-worker--spawn-times)
+        (let* ((init-file (or anvil-worker-init-file
+                              (anvil-worker--generate-init-file
+                               (file-name-directory
+                                (plist-get worker :server-file)))))
+               (proc (start-process
+                      (format "anvil-worker-spawn-%s" name)
+                      (get-buffer-create (format " *%s*" name))
+                      anvil-worker-emacs-bin
+                      (concat "--fg-daemon=" name)
+                      "-Q"
+                      "-l" init-file)))
+          (set-process-query-on-exit-flag proc nil)
+          (puthash name proc anvil-worker--owned-processes)
+          (plist-put worker :hung-checks 0)
+          (plist-put worker :hung-unowned-logged nil)
+          (anvil-worker--log
+           'spawn
+           (format "%s lane=%s pid=%d"
+                   name
+                   (anvil-worker--lane-name (plist-get worker :lane))
+                   (process-id proc)))
+          (anvil-worker--maybe-schedule-warmup worker)
+          proc))))))
 
 (defun anvil-worker--map-pool (fn)
   "Apply FN to every worker plist in the pool, in lane order."
@@ -720,78 +894,284 @@ Workers are staggered with `run-at-time' so each spawn yields
 back to the event loop — the human never sees the editor freeze
 while four Emacs daemons are starting up."
   (interactive)
-  (unless anvil-worker--pool
-    (anvil-worker--init-pool))
-  (let ((delay 0.0)
-        (step  0.5))
-    (anvil-worker--map-pool
-     (lambda (worker)
-       (run-at-time delay nil #'anvil-worker--spawn-worker worker)
-       (setq delay (+ delay step)))))
-  (message "Anvil worker pool: spawned (read=%d write=%d batch=%d)"
-           anvil-worker-read-pool-size
-           anvil-worker-write-pool-size
-           anvil-worker-batch-pool-size))
+  (if anvil-worker--kill-in-progress
+      (progn
+        (anvil-worker--log 'spawn-suppressed "pool kill in progress")
+        nil)
+    (unless anvil-worker--pool
+      (anvil-worker--init-pool))
+    (let ((delay 0.0)
+          (step  0.5))
+      (anvil-worker--map-pool
+       (lambda (worker)
+         (plist-put worker :demanded t)
+         (run-at-time delay nil #'anvil-worker--spawn-worker worker)
+         (setq delay (+ delay step)))))
+    (message "Anvil worker pool: spawned (read=%d write=%d batch=%d)"
+             anvil-worker-read-pool-size
+             anvil-worker-write-pool-size
+             anvil-worker-batch-pool-size)))
+
+(defun anvil-worker--request-graceful-stop (worker)
+  "Ask WORKER to run `kill-emacs', with a bounded wait.
+Return non-nil when the `emacsclient' request exits before
+`anvil-worker-alive-check-timeout'.  A timeout kills only the
+client process; callers that own the worker process must still
+fall back to `kill-process'."
+  (let ((buf (generate-new-buffer " *anvil-worker-stop*"))
+        proc)
+    (unwind-protect
+        (condition-case err
+            (let ((deadline (+ (float-time)
+                               anvil-worker-alive-check-timeout)))
+              (setq proc
+                    (make-process
+                     :name "anvil-worker-stop"
+                     :buffer buf
+                     :command
+                     (append
+                      (list "emacsclient")
+                      (anvil-worker--emacsclient-server-args
+                       (plist-get worker :server-file))
+                      (list "-e" "(kill-emacs)"))
+                     :noquery t
+                     :connection-type 'pipe))
+              (while (and (process-live-p proc)
+                          (< (float-time) deadline))
+                (accept-process-output proc 0.1 nil t))
+              (if (process-live-p proc)
+                  (progn
+                    (delete-process proc)
+                    (anvil-worker--log
+                     'stop-timeout
+                     (format "%s >%.1fs"
+                             (plist-get worker :name)
+                             anvil-worker-alive-check-timeout))
+                    nil)
+                t))
+          (error
+           (anvil-worker--log
+            'stop-failed
+           (format "%s: %s"
+                    (plist-get worker :name)
+                    (error-message-string err)))
+           nil))
+      (when (and (processp proc) (process-live-p proc))
+        (delete-process proc))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(defun anvil-worker--hard-stop-owned (name proc)
+  "Kill owned worker process PROC, retaining NAME if it remains live.
+Return non-nil only after PROC is confirmed dead."
+  (condition-case err
+      (let ((deadline (+ (float-time)
+                         anvil-worker-alive-check-timeout)))
+        (kill-process proc)
+        (while (and (process-live-p proc)
+                    (< (float-time) deadline))
+          (accept-process-output proc 0.1 nil t))
+        (if (process-live-p proc)
+            (progn
+              (anvil-worker--log
+               'hard-stop-timeout
+               (format "%s >%.1fs"
+                       name anvil-worker-alive-check-timeout))
+              nil)
+          (anvil-worker--forget-owned-process name proc)
+          t))
+    (error
+     (anvil-worker--log
+      'hard-stop-failed
+      (format "%s: %s" name (error-message-string err)))
+     nil)))
 
 ;;;###autoload
 (defun anvil-worker-kill ()
   "Kill every worker daemon in every lane."
   (interactive)
-  (anvil-worker--map-pool
-   (lambda (worker)
-     (when (anvil-worker--worker-alive-p worker)
-       (ignore-errors
-         (apply #'call-process "emacsclient" nil nil nil
-                (append (anvil-worker--emacsclient-server-args
-                         (plist-get worker :server-file))
-                        (list "-e" "(kill-emacs)"))))
-       (anvil-worker--log 'killed (plist-get worker :name)))))
-  (message "Anvil worker pool: all workers killed"))
+  (anvil-worker--health-cancel)
+  (let ((anvil-worker--kill-in-progress t))
+    (clrhash anvil-worker--spawn-times)
+    (anvil-worker--map-pool
+     (lambda (worker)
+       (let* ((name (plist-get worker :name))
+              (owned (gethash name anvil-worker--owned-processes))
+              (alive (anvil-worker--worker-alive-p worker)))
+         (when alive
+           (anvil-worker--request-graceful-stop worker))
+         ;; The worker can wedge after the liveness probe or ignore a
+         ;; successful client request.  Never discard an owned process
+         ;; object until the bounded graceful attempt has completed and
+         ;; any still-live worker has received the hard-stop fallback.
+         (cond
+          ((and (processp owned) (process-live-p owned))
+           (when (anvil-worker--hard-stop-owned name owned)
+             (anvil-worker--log 'killed name)))
+          (owned
+           (anvil-worker--forget-owned-process name owned)
+           (anvil-worker--log 'killed name))
+          (alive
+           (anvil-worker--log 'graceful-stop-requested name))))))
+    ;; Drop only stale ownership entries that were not represented in the
+    ;; current pool.  A still-live process must remain owned and recoverable.
+    (let (stale-owned)
+      (maphash
+       (lambda (name proc)
+         (unless (and (processp proc) (process-live-p proc))
+           (push (cons name proc) stale-owned)))
+       anvil-worker--owned-processes)
+      (dolist (entry stale-owned)
+        (anvil-worker--forget-owned-process (car entry) (cdr entry))))
+    (if (= 0 (hash-table-count anvil-worker--owned-processes))
+        (message "Anvil worker pool: all workers killed")
+      (message "Anvil worker pool: %d owned worker(s) still live"
+               (hash-table-count anvil-worker--owned-processes)))))
 
 ;;; Dispatch — pick a worker
 
-(defun anvil-worker--pick-in-lane (lane)
+(defun anvil-worker--cached-alive-p (worker deadline checked)
+  "Return WORKER liveness cached in CHECKED, probing before DEADLINE only."
+  (let ((cached (gethash worker checked :missing)))
+    (if (not (eq cached :missing))
+        (eq cached :alive)
+      (when (< (float-time) deadline)
+        (let ((alive (anvil-worker--worker-alive-p worker deadline)))
+          (puthash worker (if alive :alive :dead) checked)
+          alive)))))
+
+(defun anvil-worker--preflight-lanes (lanes deadline checked)
+  "Cache liveness for LANES in CHECKED before waiting on a cold worker.
+Return live fallback workers in lane priority order, preferring idle
+workers within each lane.  Do not probe after the shared DEADLINE."
+  (let (fallbacks)
+    (dolist (lane lanes (nreverse fallbacks))
+      (let* ((workers (anvil-worker--lane-workers-in-order lane))
+             (idle (cl-remove-if
+                    (lambda (worker) (plist-get worker :busy)) workers))
+             (busy (cl-remove-if-not
+                    (lambda (worker) (plist-get worker :busy)) workers))
+             (ready (or (cl-find-if
+                         (lambda (worker)
+                           (anvil-worker--cached-alive-p worker deadline checked))
+                         idle)
+                        (cl-find-if
+                         (lambda (worker)
+                           (anvil-worker--cached-alive-p worker deadline checked))
+                         busy))))
+        (when ready (push ready fallbacks))))))
+
+(defun anvil-worker--pick-in-lane (lane &optional deadline checked fallback-lanes)
   "Pick the next available worker in LANE, or nil if nothing alive.
 Round-robin within LANE, preferring non-busy.  Falls back to a
-busy-but-alive worker when every lane member is occupied."
+busy-but-alive worker when every lane member is occupied.
+DEADLINE is the absolute time shared by all spawn attempts.
+CHECKED caches probes across this dispatch.  Before waiting for demand,
+preflight FALLBACK-LANES so a live fallback remains available at expiry."
   (let* ((vec (anvil-worker--lane-pool lane))
          (size (and vec (length vec)))
          (start (or (plist-get anvil-worker--dispatch-index lane) 0))
-         (chosen nil))
+         (deadline (or deadline
+                       (+ (float-time) anvil-worker-spawn-wait)))
+         (chosen nil)
+         (checked (or checked (make-hash-table :test 'eq))))
+    (cl-labels ((alive-p (worker)
+                  (anvil-worker--cached-alive-p worker deadline checked)))
     (when (and vec (> size 0))
-      ;; Prefer non-busy + alive.
       (dotimes (off size)
         (let* ((idx (% (+ start off) size))
                (worker (aref vec idx)))
           (when (and (not chosen)
                      (not (plist-get worker :busy))
-                     (anvil-worker--worker-alive-p worker))
+                     (alive-p worker))
             (setq chosen worker))))
+      ;; Recover or grow an idle slot before reusing an already-busy worker.
+      ;; The liveness pass above proved every candidate considered here dead;
+      ;; demanded peers need immediate recovery just as unused peers need their
+      ;; first spawn.
+      (unless chosen
+        (dotimes (off size)
+          (let* ((idx (% (+ start off) size))
+                 (worker (aref vec idx)))
+            (when (and (not chosen)
+                       (not (plist-get worker :busy))
+                       (< (float-time) deadline))
+              (anvil-worker--preflight-lanes
+               (cons lane fallback-lanes) deadline checked)
+              (setq chosen
+                    (anvil-worker--demand-worker worker deadline))))))
       ;; Fallback: any alive worker (even busy).
       (unless chosen
         (dotimes (off size)
           (let* ((idx (% (+ start off) size))
                  (worker (aref vec idx)))
             (when (and (not chosen)
-                       (anvil-worker--worker-alive-p worker))
+                       (alive-p worker))
               (setq chosen worker)))))
       (when chosen
+        (plist-put chosen :demanded t)
         (setq anvil-worker--dispatch-index
               (plist-put anvil-worker--dispatch-index lane
                          (% (1+ (plist-get chosen :index)) size)))))
-    chosen))
+    chosen)))
 
-(defun anvil-worker--pick-fallback-in-lane (lane)
-  "Spawn the first worker in LANE and wait up to `anvil-worker-spawn-wait'.
-Returns the worker plist if it came alive, else nil."
-  (let ((worker (anvil-worker--worker lane 0)))
-    (when worker
+(defun anvil-worker--demand-worker (worker &optional deadline)
+  "Mark WORKER demanded, spawn it, and return it once reachable.
+DEADLINE is an absolute time; when nil, wait for
+`anvil-worker-spawn-wait' seconds from now."
+  (let* ((deadline (or deadline
+                       (+ (float-time) anvil-worker-spawn-wait)))
+         (alive nil))
+    (when (and worker (< (float-time) deadline))
+      (plist-put worker :demanded t)
       (anvil-worker--spawn-worker worker)
-      (let ((deadline (+ (float-time) anvil-worker-spawn-wait)))
-        (while (and (not (anvil-worker--worker-alive-p worker))
-                    (< (float-time) deadline))
-          (sit-for 0.1)))
-      (and (anvil-worker--worker-alive-p worker) worker))))
+      (while (and (< (float-time) deadline)
+                  (not (setq alive
+                             (anvil-worker--worker-alive-p
+                              worker deadline))))
+        (sit-for (min 0.1 (max 0.0 (- deadline (float-time))))))
+      (and alive worker))))
+
+(defun anvil-worker--pick-fallback-in-lane (lane &optional deadline)
+  "Demand the first worker in LANE, returning it once reachable.
+Do not start another worker after the absolute DEADLINE."
+  (when (or (null deadline) (< (float-time) deadline))
+    (anvil-worker--demand-worker (anvil-worker--worker lane 0) deadline)))
+
+(defun anvil-worker--lane-workers-in-order (lane)
+  "Return LANE workers in current round-robin order."
+  (let* ((vec (anvil-worker--lane-pool lane))
+         (size (and vec (length vec)))
+         (start (or (plist-get anvil-worker--dispatch-index lane) 0))
+         workers)
+    (when (and vec (> size 0))
+      (dotimes (off size)
+        (push (aref vec (% (+ start off) size)) workers)))
+    (nreverse workers)))
+
+(defun anvil-worker--first-alive-worker (workers busy-p &optional deadline)
+  "Return the first live member of WORKERS whose busy state is BUSY-P.
+Optional DEADLINE is an absolute `float-time' deadline for all probes."
+  (cl-find-if
+   (lambda (worker)
+     (and (if busy-p
+              (plist-get worker :busy)
+            (not (plist-get worker :busy)))
+          (or (null deadline) (< (float-time) deadline))
+          (anvil-worker--worker-alive-p worker deadline)))
+   workers))
+
+(defun anvil-worker--select-worker (worker)
+  "Mark WORKER selected and advance its lane's round-robin cursor."
+  (when worker
+    (plist-put worker :demanded t)
+    (let* ((lane (plist-get worker :lane))
+           (vec (anvil-worker--lane-pool lane))
+           (size (and vec (length vec))))
+      (when (and size (> size 0))
+        (setq anvil-worker--dispatch-index
+              (plist-put anvil-worker--dispatch-index lane
+                         (% (1+ (plist-get worker :index)) size)))))
+    worker))
 
 (defun anvil-worker--pick-worker (&optional kind expression)
   "Pick a worker for a tool call.
@@ -805,11 +1185,90 @@ lane is tried first and the remaining lanes act as fallbacks."
          (effective (if (eq kind :auto)
                         (anvil-worker--classify expression)
                       kind))
+         (deadline (+ (float-time) (max 0.0 anvil-worker-spawn-wait)))
+         (checked (make-hash-table :test 'eq))
          ;; Try effective lane first, then the rest in canonical order.
          (try-order (cons effective
-                          (cl-remove effective anvil-worker--lanes))))
-    (or (cl-some #'anvil-worker--pick-in-lane try-order)
-        (cl-some #'anvil-worker--pick-fallback-in-lane try-order))))
+                          (cl-remove effective anvil-worker--lanes)))
+         (ordered-lanes
+          (mapcar (lambda (lane)
+                    (cons lane (anvil-worker--lane-workers-in-order lane)))
+                  try-order))
+         priority-workers
+         fallbacks
+         selected)
+    (cl-labels
+        ((initially-alive-p
+          (worker)
+          (anvil-worker--cached-alive-p worker deadline checked))
+         (spawn-candidates
+          (workers)
+          ;; Preserve lazy startup: restart every previously-demanded dead
+          ;; peer, but introduce at most one never-demanded worker.
+          (let (cold-chosen candidates)
+            (dolist (worker workers (nreverse candidates))
+              (when (and (not (plist-get worker :busy))
+                         (not (initially-alive-p worker))
+                         (or (plist-get worker :demanded)
+                             (not cold-chosen)))
+                (unless (plist-get worker :demanded)
+                  (setq cold-chosen t))
+                (push worker candidates))))))
+      ;; Find the highest-priority lane that has a live worker or a worker it
+      ;; may start.  Preserve the idle preference; if no idle worker is live,
+      ;; cache a live busy worker before attempting startup.
+      (let ((lanes ordered-lanes))
+        (while (and lanes (not selected) (not priority-workers))
+          (let* ((entry (car lanes))
+                 (workers (cdr entry))
+                 (idle (cl-remove-if
+                        (lambda (worker) (plist-get worker :busy))
+                        workers))
+                 (busy (cl-remove-if-not
+                        (lambda (worker) (plist-get worker :busy))
+                        workers))
+                 (idle-ready (cl-find-if #'initially-alive-p idle))
+                 (busy-ready (and (not idle-ready)
+                                  (cl-find-if #'initially-alive-p busy)))
+                 (candidates (and (not idle-ready)
+                                  (spawn-candidates idle))))
+            (cond
+             (idle-ready
+              (setq selected idle-ready))
+             (candidates
+              (setq priority-workers candidates)
+              (when busy-ready
+                (setq fallbacks (list busy-ready)))
+              ;; Cache lower-lane fallbacks before the startup wait consumes
+              ;; the remaining deadline.  Never spawn those lanes here.
+              (setq fallbacks
+                    (append fallbacks
+                            (anvil-worker--preflight-lanes
+                             (mapcar #'car (cdr lanes)) deadline checked))))
+             (busy-ready
+              (setq selected busy-ready))))
+          (setq lanes (cdr lanes))))
+      (when (and priority-workers (not selected))
+        (dolist (worker priority-workers)
+          (when (< (float-time) deadline)
+            (plist-put worker :demanded t)
+            (anvil-worker--spawn-worker worker)))
+        ;; Readiness in the priority lane ends the wait early.  Cached busy
+        ;; and lower-lane workers are used only if every startup misses the
+        ;; shared deadline.
+        (while (and priority-workers
+                    (not selected)
+                    (< (float-time) deadline))
+          (setq selected
+                (anvil-worker--first-alive-worker
+                 priority-workers nil deadline))
+          (unless selected
+            (let ((remaining (- deadline (float-time))))
+              (when (> remaining 0)
+                (sit-for (min 0.1 remaining))))))
+        (unless selected
+          (setq selected (car fallbacks))))
+    (anvil-worker--select-worker selected))))
 
 ;;; Heavy-op detection
 
@@ -917,6 +1376,9 @@ Records per-call latency into `anvil-worker--metrics-latency'."
                                 (list "-e" expression)))))
       (setq t1 (float-time))
       (set-process-query-on-exit-flag proc nil)
+      ;; The default sentinel appends lifecycle text to BUF, corrupting the
+      ;; printed worker result after a successful client exit.
+      (set-process-sentinel proc #'ignore)
       (while (and (process-live-p proc)
                   (< (- (float-time) t1) timeout))
         (accept-process-output proc 0.1))
@@ -954,6 +1416,72 @@ comparison visible in `anvil-worker-latency-metrics-show'."
 
 ;;; Pool status
 
+(defun anvil-worker--reporting-endpoint-alive-p (worker)
+  "Return non-nil when WORKER's endpoint is reachable for reporting.
+
+This observer checks only the cached server-file and an OS-level PID or
+`:nowait' local-connect observation.  It never waits for connection
+completion, probes worker evaluation, deletes a server-file, logs, spawns,
+or mutates WORKER."
+  (let ((server-file (plist-get worker :server-file)))
+    (and (stringp server-file)
+         (file-exists-p server-file)
+         (if server-use-tcp
+             (let ((pid (anvil-worker--server-file-pid server-file)))
+               (and pid (process-attributes pid) t))
+           (let (process)
+             (unwind-protect
+                 (condition-case nil
+                     (progn
+                       (setq process
+                             (make-network-process
+                              :name "anvil-worker-reporting-check"
+                              :family 'local
+                              :server nil
+                              :nowait t
+                              :noquery t
+                              :buffer nil
+                              :service server-file))
+                       (memq (process-status process)
+                             '(open run connect)))
+                   (file-error nil))
+               (when (processp process)
+                 (delete-process process))))))))
+
+(defun anvil-worker--reported-state (worker endpoint-alive)
+  "Return WORKER's nonblocking externally reported state."
+  (cond
+   ((and endpoint-alive (plist-get worker :busy)) 'busy)
+   ((and endpoint-alive
+         (> (or (plist-get worker :hung-checks) 0) 0))
+    'unresponsive)
+   (endpoint-alive 'alive)
+   ((not (plist-get worker :demanded)) 'cold)
+   (t 'dead)))
+
+(defun anvil-worker--format-reported-status (worker endpoint-alive)
+  "Format WORKER using the observed ENDPOINT-ALIVE state."
+  (let* ((state (anvil-worker--reported-state worker endpoint-alive))
+         (last (pcase (plist-get worker :last-state)
+                 ('alive "alive")
+                 ('dead "dead")
+                 (_ "unknown")))
+         (failures (or (plist-get worker :hung-checks) 0))
+         (pid (and endpoint-alive
+                   (anvil-worker--server-file-pid
+                    (plist-get worker :server-file)))))
+    (concat
+     (format "%s: state=%s demanded=%s last=%s"
+             (plist-get worker :name)
+             state
+             (if (plist-get worker :demanded) "yes" "no")
+             last)
+     (if pid (format " pid=%d" pid) "")
+     (if (> failures 0)
+         (format " probe-failures=%d/%d"
+                 failures anvil-worker-hung-check-limit)
+       ""))))
+
 ;;;###autoload
 (defun anvil-worker-status ()
   "Display per-lane pool status."
@@ -967,12 +1495,12 @@ comparison visible in `anvil-worker-latency-metrics-show'."
           (push (format "[%s]" (anvil-worker--lane-name lane)) lines)
           (dotimes (i (length vec))
             (let* ((worker (aref vec i))
-                   (alive (anvil-worker--worker-alive-p worker))
-                   (busy  (plist-get worker :busy)))
-              (push (format "  %s: %s%s"
-                            (plist-get worker :name)
-                            (if alive "alive" "dead")
-                            (if busy " [busy]" ""))
+                   (endpoint-alive
+                    (anvil-worker--reporting-endpoint-alive-p worker)))
+              (push (concat
+                     "  "
+                     (anvil-worker--format-reported-status
+                      worker endpoint-alive))
                     lines))))))
     (message "Anvil worker pool (read=%d write=%d batch=%d):\n%s"
              anvil-worker-read-pool-size
@@ -983,33 +1511,299 @@ comparison visible in `anvil-worker-latency-metrics-show'."
 ;;; Health check
 
 (defun anvil-worker--health-check-one (worker)
-  "Inspect WORKER and respawn it if it transitioned to dead."
-  (let ((alive (anvil-worker--worker-alive-p worker))
-        (last  (plist-get worker :last-state))
-        (name  (plist-get worker :name))
-        (lane  (anvil-worker--lane-name (plist-get worker :lane))))
-    (cond
-     ((null last)
-      (plist-put worker :last-state (if alive 'alive 'dead))
-      (unless alive
-        (anvil-worker--log
-         'startup-dead
-         (format "%s lane=%s respawning" name lane))
-        (anvil-worker--spawn-worker worker)))
-     ((and (eq last 'alive) (not alive))
-      (anvil-worker--log
-       'death (format "%s lane=%s respawning" name lane))
-      (plist-put worker :last-state 'dead)
-      (anvil-worker--spawn-worker worker))
-     ((and (eq last 'dead) alive)
-      (anvil-worker--log 'recovered (format "%s lane=%s" name lane))
-      (plist-put worker :last-state 'alive)))))
+  "Inspect demanded WORKER and recover it when dead or unresponsive.
+Never-demanded lazy workers are not probed or spawned."
+  (when (plist-get worker :demanded)
+    (let ((alive (anvil-worker--worker-alive-p worker)))
+      (anvil-worker--health-result
+       worker alive (and (not alive) (anvil-worker--quick-alive-p worker))))))
+
+(defun anvil-worker--health-result (worker alive quick-alive &optional valid)
+  "Apply ALIVE and QUICK-ALIVE observations to demanded WORKER."
+  (when (and (or (null valid) (funcall valid)) (plist-get worker :demanded))
+    (let* ((last (plist-get worker :last-state))
+           (name (plist-get worker :name))
+           (lane (anvil-worker--lane-name (plist-get worker :lane))))
+      (cond
+       ;; A dispatched worker may legitimately keep its event loop busy longer
+       ;; than the probe timeout.  Dispatch owns its timeout and cleanup.
+       ((and (not alive) quick-alive (plist-get worker :busy))
+        (plist-put worker :hung-checks 0)
+        (plist-put worker :hung-unowned-logged nil))
+       ;; A connectable socket plus repeated failed eval probes means the worker
+       ;; event loop is wedged.  Kill only an exact process object still owned by
+       ;; this Emacs; an inherited/unowned worker is never signalled by PID guess.
+       ((and (not alive) quick-alive)
+        (let ((checks (1+ (or (plist-get worker :hung-checks) 0))))
+          (plist-put worker :hung-checks checks)
+          (unless (eq last 'dead)
+            (plist-put worker :last-state 'dead)
+            (anvil-worker--log
+             'unresponsive
+             (format "%s lane=%s probe=%d/%d"
+                     name lane checks anvil-worker-hung-check-limit)))
+          (when (and (or (null valid) (funcall valid))
+                     (>= checks (max 1 anvil-worker-hung-check-limit)))
+            ;; Do not unlink a connectable socket or spawn in the same tick.
+            ;; The next dead tick verifies the socket is stale before replacing.
+            (anvil-worker--terminate-owned-hung-worker worker))))
+       (t
+        (plist-put worker :hung-checks 0)
+        (plist-put worker :hung-unowned-logged nil)
+        (cond
+         ((null last)
+          (plist-put worker :last-state (if alive 'alive 'dead))
+          (unless alive
+            (anvil-worker--log
+             'startup-dead
+             (format "%s lane=%s respawning" name lane))
+            (when (or (null valid) (funcall valid))
+              (anvil-worker--spawn-worker worker))))
+         ((and (eq last 'alive) (not alive))
+          (plist-put worker :last-state 'dead)
+          (anvil-worker--log
+           'death (format "%s lane=%s respawning" name lane))
+          (when (or (null valid) (funcall valid))
+            (anvil-worker--spawn-worker worker)))
+         ((and (eq last 'dead) alive)
+          (plist-put worker :last-state 'alive)
+          (anvil-worker--log 'recovered (format "%s lane=%s" name lane)))
+         ((and (eq last 'dead) (not alive))
+          (when (or (null valid) (funcall valid))
+            (anvil-worker--spawn-worker worker)))))))))
+
+(defvar anvil-worker--health-generation 0)
+(defvar anvil-worker--health-queue nil)
+(defvar anvil-worker--health-probes nil
+  "Active probe records, each owning exactly one child and deadline timer.")
+(defvar anvil-worker--health-sweep nil)
+(defvar anvil-worker--health-pumping nil)
+(defvar anvil-worker--health-deadline nil)
+(defvar anvil-worker--health-cursor 0
+  "Next sweep's starting offset, preventing hung endpoints starving later lanes.")
+(defconst anvil-worker--health-concurrency 2)
+
+(defun anvil-worker--health-dispose (record)
+  "Release RECORD's timer, child and buffer without invoking its sentinel."
+  (let ((timer (plist-get record :timer))
+        (proc (plist-get record :process))
+        (buf (plist-get record :buffer))
+        failure)
+    ;; Try every release even if a process hook or resource operation signals.
+    (dolist (release (list (lambda () (when (timerp timer) (cancel-timer timer)))
+                           (lambda () (when (processp proc)
+                                        (set-process-sentinel proc #'ignore)))
+                           (lambda () (when (and (processp proc) (process-live-p proc))
+                                        (delete-process proc)))
+                           (lambda () (when (buffer-live-p buf) (kill-buffer buf)))))
+      (condition-case err (funcall release)
+        ((error quit) (setq failure err))))
+    (when failure (signal (car failure) (cdr failure)))))
+
+(defun anvil-worker--health-cancel ()
+  "Invalidate all health callbacks and release owned probe resources."
+  (cl-incf anvil-worker--health-generation)
+  (let ((records anvil-worker--health-probes) failure)
+    (setq anvil-worker--health-probes nil
+          anvil-worker--health-queue nil
+          anvil-worker--health-sweep nil)
+    (dolist (record records)
+      (setf (plist-get record :done) t)
+      (condition-case err (anvil-worker--health-dispose record)
+        ((error quit)
+         ;; Retain custody so a subsequent stop can retry failed releases.
+         (push record anvil-worker--health-probes)
+         (setq failure err))))
+    (when failure (signal (car failure) (cdr failure)))))
+
+(defun anvil-worker--health-current-p (record)
+  "Return non-nil if RECORD still belongs to the current pool and sweep."
+  (and (= (plist-get record :generation) anvil-worker--health-generation)
+       (eq (plist-get record :pool) anvil-worker--pool)
+       (let* ((worker (plist-get record :worker))
+              (pool (anvil-worker--lane-pool (plist-get worker :lane))))
+         (and pool (memq worker (append pool nil))
+              (equal (plist-get record :endpoint) (plist-get worker :server-file))))
+       (eq (plist-get record :owned-process)
+           (gethash (plist-get (plist-get record :worker) :name)
+                    anvil-worker--owned-processes))
+       anvil-worker--health-sweep
+       (not anvil-worker--kill-in-progress)))
+
+(defun anvil-worker--health-finish (record alive &optional reachable)
+  "Settle RECORD exactly once with ALIVE, releasing resources first."
+  (when (and (not alive) (not server-use-tcp) (null reachable)
+             (not (plist-get record :done))
+             (anvil-worker--health-current-p record)
+             (< (float-time) anvil-worker--health-deadline))
+    (anvil-worker--health-connect record)
+    (setq reachable :deferred))
+  (unless (or (eq reachable :deferred) (plist-get record :done))
+    (setf (plist-get record :done) t)
+    (setq anvil-worker--health-probes (delq record anvil-worker--health-probes))
+    (unwind-protect
+        (progn
+          (condition-case err (anvil-worker--health-dispose record)
+            ((error quit)
+             (push record anvil-worker--health-probes)
+             (anvil-worker--health-cancel)
+             (signal (car err) (cdr err))))
+          (when (anvil-worker--health-current-p record)
+            (let ((worker (plist-get record :worker)))
+              (anvil-worker--health-result
+               worker alive
+               (and (not alive)
+                    (if server-use-tcp (anvil-worker--quick-alive-p worker)
+                      (not (eq reachable :dead))))
+               (lambda () (anvil-worker--health-current-p record))))))
+      (when (= (plist-get record :generation) anvil-worker--health-generation)
+        (if (not (eq (plist-get record :pool) anvil-worker--pool))
+            (anvil-worker--health-cancel)
+          (anvil-worker--health-pump))))))
+
+(defun anvil-worker--health-record (worker)
+  "Capture WORKER's exact current ownership for an asynchronous observation."
+  (list :worker worker :pool anvil-worker--pool
+                      :endpoint (plist-get worker :server-file)
+                      :owned-process (gethash (plist-get worker :name)
+                                              anvil-worker--owned-processes)
+                      :generation anvil-worker--health-generation
+        :done nil :process nil :timer nil :buffer nil))
+
+(defun anvil-worker--health-connect (record)
+  "Classify a failed Unix probe using a nonblocking local socket connection."
+  (let ((previous (plist-get record :process)) (started nil) early-event)
+    (when (processp previous)
+      (set-process-sentinel previous #'ignore)
+      (when (process-live-p previous) (delete-process previous)))
+    (unwind-protect
+        (condition-case err
+            (let ((proc (make-network-process
+                         :name "anvil-health-connect" :family 'local
+                         :service (plist-get record :endpoint) :nowait t
+                         :noquery t :sentinel
+                         (lambda (_child event) (setq early-event event)))))
+              (setf (plist-get record :process) proc)
+              (when (anvil-worker--health-current-p record)
+                (set-process-sentinel
+                 proc (lambda (child event)
+                        (pcase (process-status child)
+                          ('open (anvil-worker--health-finish record nil :alive))
+                          ((or 'failed 'closed 'exit 'signal)
+                           (anvil-worker--health-connect-failed record event)))))
+                (setq started t)
+                (pcase (process-status proc)
+                  ('open (anvil-worker--health-finish record nil :alive))
+                  ('failed (anvil-worker--health-connect-failed record early-event)))))
+          (file-error (setq started t)
+                      (anvil-worker--health-connect-failed record (error-message-string err))))
+      (unless started
+        (unwind-protect (anvil-worker--health-dispose record)
+          (anvil-worker--health-cancel))))))
+
+(defun anvil-worker--health-connect-failed (record &optional failure)
+  "Remove a verified stale Unix socket and settle RECORD as unreachable."
+  (when (and (not (plist-get record :done))
+             (anvil-worker--health-current-p record))
+    ;; EAGAIN from a full local backlog does not prove a stale socket.  Unknown
+    ;; or localized failures are conservative: never unlink a possibly live peer.
+    (let* ((proc (plist-get record :process))
+           (status (and (processp proc) (process-exit-status proc)))
+           (failure (if (and (consp status) (eq (car status) 'file-error))
+                        (error-message-string status) failure))
+           (endpoint (plist-get record :endpoint))
+           (stale (or (not (file-exists-p endpoint))
+                      (and failure
+                           (let ((case-fold-search t))
+                             (string-match-p "connection refused\\|no such file or directory"
+                                             failure))))))
+      (when (and stale (file-exists-p endpoint)) (delete-file endpoint))
+      (anvil-worker--health-finish record nil (if stale :dead :alive)))))
+
+(defun anvil-worker--health-launch (worker)
+  "Launch one bounded probe for WORKER without waiting for any output."
+  (let ((record (anvil-worker--health-record worker))
+        (launched nil))
+    (push record anvil-worker--health-probes)
+    (unwind-protect
+        (progn
+          (setf (plist-get record :buffer) (generate-new-buffer " *anvil-health-probe*"))
+          (setf (plist-get record :process)
+                (make-process
+                 :name "anvil-health-probe" :buffer (plist-get record :buffer)
+                 :command (append '("emacsclient")
+                                  (anvil-worker--emacsclient-server-args
+                                   (plist-get worker :server-file)) '("-e" "t"))
+                 :connection-type 'pipe :noquery t :sentinel #'ignore))
+          (when (anvil-worker--health-current-p record)
+            (setf (plist-get record :timer)
+                  (run-at-time
+                   (max 0 (- (min anvil-worker--health-deadline
+                                  (+ (float-time) anvil-worker-alive-check-timeout))
+                             (float-time)))
+                   nil #'anvil-worker--health-finish record nil))
+            (when (anvil-worker--health-current-p record)
+              (let ((proc (plist-get record :process)))
+                (set-process-sentinel
+                 proc (lambda (child _event)
+                        (when (memq (process-status child) '(exit signal failed closed))
+                          (anvil-worker--health-finish
+                           record (and (eq (process-status child) 'exit)
+                                       (= 0 (process-exit-status child)))))))
+                (setq launched t)
+                (unless (process-live-p proc)
+                  (anvil-worker--health-finish
+                   record (= 0 (process-exit-status proc))))))))
+      (unless launched
+        ;; Constructor errors and quit must not strand the sweep or child.
+        (setf (plist-get record :done) t)
+        (setq anvil-worker--health-probes (delq record anvil-worker--health-probes))
+        (anvil-worker--health-dispose record)))))
+
+(defun anvil-worker--health-pump ()
+  "Launch queued work within the shared sweep deadline and concurrency cap."
+  (unless anvil-worker--health-pumping
+    (let ((anvil-worker--health-pumping t))
+      (condition-case err
+          (while (and anvil-worker--health-sweep anvil-worker--health-queue
+                      (< (length anvil-worker--health-probes)
+                         anvil-worker--health-concurrency)
+                      (< (float-time) anvil-worker--health-deadline))
+            (let ((worker (pop anvil-worker--health-queue)))
+              (cl-incf anvil-worker--health-cursor)
+              (when (plist-get worker :demanded)
+                (let* ((record (anvil-worker--health-record worker))
+                       (reachable (if server-use-tcp
+                                      (anvil-worker--quick-alive-p worker)
+                                    (file-exists-p (plist-get worker :server-file)))))
+                  (when (anvil-worker--health-current-p record)
+                    (if reachable (anvil-worker--health-launch worker)
+                      (anvil-worker--health-result
+                       worker nil nil
+                       (lambda () (anvil-worker--health-current-p record)))))))))
+        ((error quit)
+         (anvil-worker--health-cancel)
+         (signal (car err) (cdr err))))
+      (unless anvil-worker--health-probes
+        (setq anvil-worker--health-queue nil anvil-worker--health-sweep nil)))))
 
 (defun anvil-worker--health-check ()
-  "Sweep every lane and respawn dead workers.  Logs only transitions."
-  (unless anvil-worker--pool
-    (anvil-worker--init-pool))
-  (anvil-worker--map-pool #'anvil-worker--health-check-one))
+  "Start a bounded asynchronous sweep, returning without waiting on children."
+  (unless (or anvil-worker--kill-in-progress anvil-worker--health-sweep)
+    (unless anvil-worker--pool (anvil-worker--init-pool))
+    (setq anvil-worker--health-sweep t
+          anvil-worker--health-deadline
+          (+ (float-time) anvil-worker-alive-check-timeout))
+    (anvil-worker--map-pool
+     (lambda (worker) (push worker anvil-worker--health-queue)))
+    (setq anvil-worker--health-queue (nreverse anvil-worker--health-queue))
+    (when anvil-worker--health-queue
+      (let ((offset (mod anvil-worker--health-cursor
+                         (length anvil-worker--health-queue))))
+        (setq anvil-worker--health-queue
+              (append (nthcdr offset anvil-worker--health-queue)
+                      (cl-subseq anvil-worker--health-queue 0 offset)))))
+    (anvil-worker--health-pump)))
 
 ;;;###autoload
 (defun anvil-worker-health-timer-start ()
@@ -1017,6 +1811,8 @@ comparison visible in `anvil-worker-latency-metrics-show'."
   (interactive)
   (when (timerp anvil-worker--health-timer)
     (cancel-timer anvil-worker--health-timer))
+  (setq anvil-worker--health-timer nil)
+  (anvil-worker--health-cancel)
   (setq anvil-worker--health-timer
         (run-with-timer anvil-worker-health-check-interval
                         anvil-worker-health-check-interval
@@ -1034,11 +1830,13 @@ comparison visible in `anvil-worker-latency-metrics-show'."
 (defun anvil-worker-health-timer-stop ()
   "Stop periodic pool health checks."
   (interactive)
-  (when (timerp anvil-worker--health-timer)
-    (cancel-timer anvil-worker--health-timer)
+  (let ((timer anvil-worker--health-timer))
+    (when (timerp timer) (cancel-timer timer))
     (setq anvil-worker--health-timer nil)
-    (anvil-worker--log 'timer-stopped)
-    (message "Anvil worker health timer stopped")))
+    (anvil-worker--health-cancel)
+    (when (timerp timer)
+      (anvil-worker--log 'timer-stopped)
+      (message "Anvil worker health timer stopped"))))
 
 ;;; Module enable/disable
 
@@ -1048,10 +1846,11 @@ comparison visible in `anvil-worker-latency-metrics-show'."
   "MCP server ID for `anvil-worker' tool registration.")
 
 (defun anvil-worker--tool-probe ()
-  "Return a per-lane status report: workers, PIDs, metrics summary.
+  "Return per-lane worker states, PIDs, and metrics summary.
 
-Uses the non-blocking `quick-alive-p' check so the response is
-cheap enough to poll at interactive rates."
+States are cold, alive, busy, unresponsive, or dead.  Reporting
+uses a non-mutating endpoint observation, so the response is cheap
+enough to poll at interactive rates."
   (anvil-server-with-error-handling
     (unless anvil-worker--pool
       (anvil-worker--init-pool))
@@ -1066,17 +1865,13 @@ cheap enough to poll at interactive rates."
           (when (and vec (> (length vec) 0))
             (push (format "  [%s]" (anvil-worker--lane-name lane)) lines)
             (dotimes (i (length vec))
-              (let* ((w      (aref vec i))
-                     (alive  (anvil-worker--quick-alive-p w))
-                     (busy   (plist-get w :busy))
-                     (sfile  (plist-get w :server-file))
-                     (pid    (and alive
-                                  (anvil-worker--server-file-pid sfile))))
-                (push (format "    %s: %s%s%s"
-                              (plist-get w :name)
-                              (if alive "alive" "dead")
-                              (if pid (format " pid=%d" pid) "")
-                              (if busy " [busy]" ""))
+              (let* ((worker (aref vec i))
+                     (endpoint-alive
+                      (anvil-worker--reporting-endpoint-alive-p worker)))
+                (push (concat
+                       "    "
+                       (anvil-worker--format-reported-status
+                        worker endpoint-alive))
                       lines))))))
       (push "" lines)
       (push (format "classify: %S"
@@ -1115,10 +1910,10 @@ Does NOT drop metrics (classify / latency) — use the UI
      anvil-worker-batch-pool-size)))
 
 (defun anvil-worker-enable ()
-  "Initialise every lane, defer spawn, start health monitoring.
-The actual `start-process' calls are deferred to a 1-second timer
-so the module-load phase of `anvil-enable' returns instantly and
-the human never sees the editor freeze."
+  "Initialise every lane and start health monitoring.
+When `anvil-worker-eager-spawn' is non-nil, defer all worker
+spawns to a 1-second timer so module loading remains responsive.
+Otherwise each lane starts only when first dispatched."
   (anvil-worker--init-pool)
   ;; Load the Phase 5 metrics UI so `M-x anvil-worker-metrics' is
   ;; discoverable without a separate `(require 'anvil-ide-worker-ui)'.
@@ -1131,7 +1926,8 @@ the human never sees the editor freeze."
    :id "anvil-worker-probe"
    :intent '(worker admin)
    :layer 'dev
-   :description "Per-lane worker status: name, alive/busy, PID, metrics summary"
+   :description
+   "Per-lane worker status: cold/alive/busy/unresponsive/dead, PID, metrics"
    :read-only t
    :server-id anvil-worker--server-id)
   (anvil-server-register-tool
@@ -1141,9 +1937,10 @@ the human never sees the editor freeze."
    :layer 'dev
    :description "Kill all workers and respawn fresh daemons (recovers stuck pool)"
    :server-id anvil-worker--server-id)
-  ;; Defer the heavy work (start-process × N) so it does not block
-  ;; the synchronous module-load phase of `anvil-enable'.
-  (run-at-time 1 nil #'anvil-worker-spawn)
+  ;; Defer eager startup so it does not block the synchronous module-load
+  ;; phase.  Lazy sessions keep all lanes cold until their first dispatch.
+  (when anvil-worker-eager-spawn
+    (run-at-time 1 nil #'anvil-worker-spawn))
   (anvil-worker-health-timer-start))
 
 (defun anvil-worker-disable ()

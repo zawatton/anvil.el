@@ -142,6 +142,11 @@ died on emacs-init.el)."
 (defvar anvil-runtime-shell--fast-trace nil
   "When non-nil, trace the pre-init fast MCP handshake path.")
 
+(defvar anvil-runtime-shell--fast-tools-json nil
+  "Precomputed `tools/list' result JSON.
+Set by loading the fast-tools file; must be special so the `let' in
+`anvil-runtime-shell--fast-tools-result' sees the loaded value.")
+
 (defvar anvil-runtime-shell--fast-tools-modules nil
   "Module list the fast-tools file was written for.
 Set by loading the file; compared against the current
@@ -710,6 +715,16 @@ MODULES is the current `ANVIL_TOOL_MODULES' value the file must match."
                           ",\"result\":" tools-json "}")))
                 (setq served t)
                 (setq keep-going nil))
+               ;; Pre-initialize probes from newer clients (Claude Code
+               ;; 2.1.289 sends `server/discover' first) get Method not
+               ;; found right away so the client falls back to
+               ;; `initialize' instead of waiting out the full load.
+               ((and (not served) method (not (equal id "null")))
+                (anvil-runtime-shell--stdout
+                 (anvil-runtime-shell--frame
+                  (concat "{\"jsonrpc\":\"2.0\",\"id\":" id
+                          ",\"error\":{\"code\":-32601,"
+                          "\"message\":\"Method not found\"}}"))))
                (t
                 (setq anvil-runtime-shell--fast-pending-body body)
                 (setq keep-going nil))))))))
@@ -998,9 +1013,18 @@ MODULES is the current `ANVIL_TOOL_MODULES' value the file must match."
   ;; load/enable of those modules fails with "Cannot open load file".
   (add-to-list 'load-path anvil-el-dir)
 
+  ;; Standalone does not resolve these Emacs autoload stubs on first call.
+  ;; Load only the delegating adapter definitions before eager state startup;
+  ;; their callers retain the original builtin availability checks.
+  (load (concat anvil-el-dir "/anvil-builtin-backend.el") nil t)
+
   ;; anvil-server module load chain.  Order: metrics → server → commands
   ;; (= matches anvil-server.el's `(require 'anvil-server-metrics)' and
   ;; anvil-server-commands.el's `(require 'anvil-server)').
+  ;; Metrics registration runs while the server loads and can initialize its
+  ;; schema cache.  Select the isolated runtime cache before that first read.
+  (setq anvil-server-schema-cache-file
+        (concat state-dir "/anvil-schema-cache.el"))
   (load metrics-el nil t)
   (when (and anvil-server--debug-trace (fboundp 'nelisp--write-stderr-line))
     (nelisp--write-stderr-line "[STEP] metrics-el done"))
@@ -1009,9 +1033,6 @@ MODULES is the current `ANVIL_TOOL_MODULES' value the file must match."
     (nelisp--write-stderr-line "[STEP] server-el done"))
   ;; Keep the schema cache next to the fast-handshake cache so one state
   ;; dir holds every persisted artefact of a standalone deployment.
-  (when (boundp 'anvil-server-schema-cache-file)
-    (setq anvil-server-schema-cache-file
-          (concat state-dir "/anvil-schema-cache.el")))
   (load server-commands-el nil t)
   (when (and anvil-server--debug-trace (fboundp 'nelisp--write-stderr-line))
     (nelisp--write-stderr-line "[STEP] server-commands-el done"))
@@ -1504,12 +1525,46 @@ the cached placeholders AND whatever was eagerly registered."
   ;; return without serving.  A first-ever start of the DB-backed module
   ;; set costs ~9 minutes of schema generation on the reader; this moves
   ;; that out of the first MCP session.
-  (if (and (boundp 'anvil-runtime-bootstrap-prewarm)
-           anvil-runtime-bootstrap-prewarm)
-      (when (and anvil-server--debug-trace (fboundp 'nelisp--write-stderr-line))
-        (nelisp--write-stderr-line
-         (format "[shell-loop] prewarm done: %d tools registered"
-                 (length (anvil-runtime-shell--registered-tool-ids)))))
-    (anvil-server-run-batch-stdio server-id)))
+  ;;
+  ;; `anvil-runtime mcp daemon' sets `anvil-runtime-bootstrap-service-dir':
+  ;; instead of one stdio session, serve every session through one
+  ;; nelisp-service daemon (NeLisp Doc 213).  Each `mcp shared' proxy
+  ;; forwards its JSON-RPC text; the reply is the same string
+  ;; `anvil-server-process-jsonrpc' would have written to stdout, or "" for
+  ;; a notification.  Requests from all sessions run one at a time.
+  (cond
+   ((and (boundp 'anvil-runtime-bootstrap-prewarm)
+         anvil-runtime-bootstrap-prewarm)
+    (when (and anvil-server--debug-trace (fboundp 'nelisp--write-stderr-line))
+      (nelisp--write-stderr-line
+       (format "[shell-loop] prewarm done: %d tools registered"
+               (length (anvil-runtime-shell--registered-tool-ids))))))
+   ((and (boundp 'anvil-runtime-bootstrap-service-dir)
+         anvil-runtime-bootstrap-service-dir)
+    ;; The bootstrap already loaded nelisp-service-daemon, pointed it at
+    ;; the state dir and took the lock before this file loaded, so a
+    ;; second daemon started in the same window exits without paying for
+    ;; the module chain.
+    (anvil-server-start)
+    (let ((daemon
+           (nelisp-service-daemon-start
+            "anvil"
+            :lock-held t
+            :version anvil-runtime-bootstrap-service-version
+            :idle-timeout anvil-runtime-bootstrap-service-idle
+            :handler
+            (lambda (_conn payload reply)
+              (funcall reply
+                       (or (anvil-server-process-jsonrpc
+                            (anvil-runtime-shell--multibyte payload)
+                            server-id)
+                           ""))))))
+      (if daemon
+          (nelisp-service-daemon-run daemon)
+        ;; Another daemon won the lock; its clients will find it.
+        (when (fboundp 'nelisp--write-stderr-line)
+          (nelisp--write-stderr-line
+           "[shell-loop] shared daemon already running; exiting")))))
+   (t (anvil-server-run-batch-stdio server-id))))
 
 ;;; anvil-runtime-shell-loop.el ends here

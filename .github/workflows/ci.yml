@@ -15,7 +15,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        emacs-version: ['29.4', '30.1']
+        emacs-version: ['31.1']
       fail-fast: false
 
     steps:
@@ -29,9 +29,7 @@ jobs:
 
       - name: Set up Emacs (Windows)
         if: runner.os == 'Windows'
-        uses: jcs090218/setup-emacs-windows@master
-        with:
-          version: ${{ matrix.emacs-version }}
+        uses: ./.github/actions/setup-emacs-windows
 
       - name: Byte-compile core
         shell: bash
@@ -52,20 +50,63 @@ jobs:
             -l tests/anvil-test.el \
             -f ert-run-tests-batch-and-exit
 
-  full-suite:
-    # Full ERT run — every `tests/anvil-*-test.el' file loaded into one
-    # emacs --batch so the 640+ test suite runs in a single process.
-    # Ubuntu only: the Windows setup-emacs on 30.1 occasionally hangs on
-    # the sexp test fixtures, and live smoke tests (orchestrator, browser)
-    # are skip-guarded for all platforms but don't add CI value on Windows.
+  package-profile-compatibility:
+    # Execute the profile contracts on the supported core floor itself.
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        emacs-version: ['29.4', '30.1']
+        emacs-version: ['28.2', '31.1']
+      fail-fast: false
+    env:
+      PACKAGE_LINT_DIR: ${{ github.workspace }}/.ci/package-lint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Emacs
+        uses: purcell/setup-emacs@v8.0
+        with:
+          version: ${{ matrix.emacs-version }}
+
+      - name: Check out verified package-lint 0.24
+        uses: actions/checkout@v4
+        with:
+          repository: purcell/package-lint
+          ref: 6f05a369e0718e93c5dce0951cad5e6646296612
+          path: .ci/package-lint
+
+      - name: Audit core and optional profiles
+        run: bash scripts/lint-package.sh
+
+      - name: Run profile and backend contracts
+        run: |
+          emacs -Q --batch -L . -L tests \
+            -l tests/anvil-package-lint-test.el \
+            -f ert-run-tests-batch-and-exit
+
+  full-suite:
+    # Full ERT run — every `tests/anvil-*-test.el' file loaded into one
+    # emacs --batch so the 640+ test suite runs in a single process.
+    # Ubuntu only: the Windows setup-emacs path has occasionally hung on
+    # the sexp test fixtures, and live smoke tests (orchestrator, browser)
+    # are skip-guarded for all platforms but don't add CI value on Windows.
+    runs-on: ubuntu-latest
+    env:
+      PACKAGE_LINT_DIR: ${{ github.workspace }}/.ci/package-lint
+    strategy:
+      matrix:
+        emacs-version: ['31.1']
       fail-fast: false
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check out verified package-lint 0.24
+        uses: actions/checkout@v4
+        with:
+          repository: purcell/package-lint
+          ref: 6f05a369e0718e93c5dce0951cad5e6646296612
+          path: .ci/package-lint
 
       - name: Set up Emacs (Linux / macOS)
         if: runner.os != 'Windows'
@@ -75,17 +116,15 @@ jobs:
 
       - name: Set up Emacs (Windows)
         if: runner.os == 'Windows'
-        uses: jcs090218/setup-emacs-windows@master
-        with:
-          version: ${{ matrix.emacs-version }}
+        uses: ./.github/actions/setup-emacs-windows
 
       - name: Install tree-sitter-python grammar
         run: |
           # anvil-py tests (Doc 21 Phase 1a) need the python grammar.
-          # Pin to v0.21.x — current tree-sitter-python master tags its
-          # parser at ABI 15, which Emacs 30's libtree-sitter 0.22 runtime
-          # refuses to load.  Without this step the 17 grammar-dependent
-          # tests silently ert-skip and the suite is a false green.
+          # Pin to v0.21.x to keep the parser ABI compatible with Emacs's
+          # bundled libtree-sitter runtime. Without this step the 17
+          # grammar-dependent tests silently ert-skip and the suite is a
+          # false green.
           emacs --batch \
             --eval "(require 'treesit)" \
             --eval "(setq treesit-language-source-alist \
@@ -112,6 +151,35 @@ jobs:
             $LOADS \
             -f ert-run-tests-batch-and-exit
 
+  code-mode:
+    # Python suites for code-mode/: they start real bubblewrap sandboxes, so
+    # Linux only. The script fails on a skipped test.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The Doc 64 tasks check out two frozen commits.
+          fetch-depth: 0
+
+      - name: Set up Emacs
+        uses: purcell/setup-emacs@v8.0
+        with:
+          version: '31.1'
+
+      - name: Install the sandbox tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq bubblewrap libseccomp2
+          # Ubuntu 24.04 blocks unprivileged user namespaces by default.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Run code-mode suites
+        run: python3 scripts/test-code-mode.py
+
   release-audit:
     # Fails on any non-informational hazard reported by
     # `anvil-dev-release-audit' (arglist-strip, missing-params,
@@ -125,7 +193,7 @@ jobs:
       - name: Set up Emacs
         uses: purcell/setup-emacs@v8.0
         with:
-          version: '30.1'
+          version: '31.1'
 
       - name: Run release audit
         run: |

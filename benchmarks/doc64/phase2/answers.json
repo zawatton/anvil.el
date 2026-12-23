@@ -1,0 +1,173 @@
+{
+ "control": {
+  "end": 514,
+  "file": "anvil-git.el",
+  "name": "anvil-git--tool-log",
+  "start": 502
+ },
+ "d": [
+  {
+   "callers": [
+    {
+     "file": "anvil-memory-bridge.el",
+     "in": "anvil-memory-bridge--dispatch-get",
+     "line": 729
+    },
+    {
+     "file": "anvil-memory.el",
+     "in": "anvil-memory-save-check",
+     "line": 1280
+    },
+    {
+     "file": "anvil-memory.el",
+     "in": "anvil-memory--tool-search",
+     "line": 2835
+    }
+   ],
+   "end": 1252,
+   "file": "anvil-memory.el",
+   "name": "anvil-memory-search",
+   "start": 1213
+  },
+  {
+   "callers": [],
+   "end": 1558,
+   "file": "anvil-org.el",
+   "name": "anvil-org--tool-add-todo",
+   "start": 1425
+  },
+  {
+   "callers": [],
+   "end": 1422,
+   "file": "anvil-org.el",
+   "name": "anvil-org--tool-update-todo-state",
+   "start": 1362
+  },
+  {
+   "callers": [
+    {
+     "file": "anvil-org.el",
+     "in": "anvil-org--tool-update-todo-state",
+     "line": 1386
+    },
+    {
+     "file": "anvil-org.el",
+     "in": "anvil-org--tool-add-todo",
+     "line": 1487
+    }
+   ],
+   "end": 598,
+   "file": "anvil-org.el",
+   "name": "anvil-org--validate-todo-state",
+   "start": 587
+  },
+  {
+   "callers": [],
+   "end": 2648,
+   "file": "anvil-org.el",
+   "name": "anvil-org-enable",
+   "start": 2066
+  },
+  {
+   "callers": [
+    {
+     "file": "anvil-memory.el",
+     "in": "anvil-memory-search",
+     "line": 1242
+    },
+    {
+     "file": "anvil-worklog.el",
+     "in": "anvil-worklog-search",
+     "line": 855
+    }
+   ],
+   "end": 845,
+   "file": "anvil-worklog.el",
+   "name": "anvil-worklog-fts5-quote-query",
+   "start": 811
+  },
+  {
+   "callers": [
+    {
+     "file": "anvil-memory-bridge.el",
+     "in": "anvil-memory-bridge--dispatch-get",
+     "line": 764
+    },
+    {
+     "file": "anvil-worklog.el",
+     "in": "anvil-worklog--tool-search",
+     "line": 1092
+    }
+   ],
+   "end": 883,
+   "file": "anvil-worklog.el",
+   "name": "anvil-worklog-search",
+   "start": 847
+  }
+ ],
+ "e": {
+  "by_file": {
+   "anvil-fusion-longrun-mcp.el": [
+    "longrun-resume",
+    "longrun-start",
+    "longrun-status"
+   ],
+   "anvil-fusion-mcp.el": [
+    "fusion-ask",
+    "fusion-result"
+   ],
+   "anvil-nelisp-shims-demo.el": [
+    "nelisp-shims-demo-ping"
+   ]
+  },
+  "missing_intent_total": 6,
+  "total": 337
+ },
+ "f": [
+  {
+   "commits": 11,
+   "definitions": 108,
+   "file": "anvil-server.el",
+   "longest": {
+    "lines": 279,
+    "name": "anvil-server--handle-tools-call-unsafe"
+   }
+  },
+  {
+   "commits": 3,
+   "definitions": 36,
+   "file": "anvil-eval.el",
+   "longest": {
+    "lines": 87,
+    "name": "anvil-eval-enable"
+   }
+  },
+  {
+   "commits": 3,
+   "definitions": 41,
+   "file": "anvil-harness-telemetry.el",
+   "longest": {
+    "lines": 67,
+    "name": "anvil-harness-telemetry-stats"
+   }
+  },
+  {
+   "commits": 3,
+   "definitions": 131,
+   "file": "anvil-memory.el",
+   "longest": {
+    "lines": 87,
+    "name": "anvil-memory-update"
+   }
+  },
+  {
+   "commits": 3,
+   "definitions": 91,
+   "file": "anvil-org.el",
+   "longest": {
+    "lines": 583,
+    "name": "anvil-org-enable"
+   }
+  }
+ ]
+}

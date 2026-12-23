@@ -1,0 +1,23 @@
+#+TITLE: Package lint profiles with an Emacs 28.2 core
+#+VALIDATED-WITH: GNU Emacs 30.1; package-lint 0.24 (6f05a36)
+#+VALIDATION: 103 modules lint clean; 8 contract tests and 90 mixed-backend tests pass
+#+VALIDATED-CI: GNU Emacs 28.2 and 31.1; workflow run 40271435383
+#+CI-PROOF-STATUS: Exact tested source inputs recorded with generated artifacts excluded
+#+LIMITATION: Local Emacs 28.2 is unavailable; the installed 29.4.50 binary cannot load libMagickWand-6.Q16.so.6
+
+* S1 Profile and compatibility acceptance
+
+** S1.1 Core floor stays at Emacs 28.2
+cmd: grep -F 'Package-Requires: ((emacs "28.2"))' anvil.el
+
+** S1.2 Core rejects direct Emacs 29 calls and wrappers preserve behavior
+cmd: emacs -Q --batch -L . -L tests -l tests/anvil-package-lint-test.el -f ert-run-tests-batch-and-exit
+
+** S1.3 Mixed backend regression tests pass
+cmd: emacs -Q --batch -L . -L tests -l tests/anvil-state-test.el -l tests/anvil-org-index-test.el -l tests/anvil-treesit-backend-test.el -f ert-run-tests-batch-and-exit
+
+** S1.4 Documented package lint entrypoint succeeds
+cmd: make lint-package
+
+** S1.5 Actual Emacs 28.2 CI profile and contract job passes
+cmd: python3 -c "import json,pathlib,hashlib,subprocess; p=pathlib.Path('.'); d=json.loads((p/'tools/ai/package-lint-ci.json').read_text()); names=set(subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z']).decode().strip(chr(0)).split(chr(0))); required={n for n in names if '/__pycache__/' not in n and not n.endswith(('.pyc','.elc','.eln','.log','.tmp')) and (n.startswith(('scripts/','tests/','bin/','.github/')) or ('/' not in n and n.startswith('anvil') and n.endswith('.el')) or n in {'Makefile','Eask','Cask','README.org'})}; assert d['matrix']['28.2']=='success' and d['matrix']['31.1']=='success'; assert required==set(d['source_sha256']); assert all(hashlib.sha256((p/n).read_bytes().replace(bytes([13,10]),bytes([10]))).hexdigest()==h for n,h in d['source_sha256'].items())"

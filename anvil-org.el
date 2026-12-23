@@ -5,7 +5,6 @@
 ;; Author: Laurynas Biveinis <laurynas.biveinis@gmail.com>
 ;; Keywords: convenience, files, matching, outlines
 ;; Version: 0.9.0
-;; Package-Requires: ((emacs "27.1"))
 ;; URL: https://github.com/zawatton/anvil.el
 
 ;; This file is NOT part of GNU Emacs.
@@ -586,12 +585,13 @@ Returns the content string or nil if not found."
       (anvil-org--extract-headline-content))))
 
 (defun anvil-org--validate-todo-state (state)
-  "Validate STATE is a valid TODO keyword."
-  (let ((valid-states
-         (delete
-          "|"
-          (org-remove-keyword-keys
-           (apply #'append (mapcar #'cdr org-todo-keywords))))))
+  "Signal an error unless STATE is a TODO keyword of the current buffer.
+The valid set is `org-todo-keywords-1', which `org-mode' computes per
+buffer from the global `org-todo-keywords' plus in-buffer `#+TODO:' /
+`#+SEQ_TODO:' / `#+TYP_TODO:' lines, including those pulled in via
+`#+SETUPFILE:'.  The global variable alone would reject keywords a
+file legitimately declares."
+  (let ((valid-states org-todo-keywords-1))
     (unless (member state valid-states)
       (anvil-org--tool-validation-error
        "Invalid TODO state: '%s' - valid states: %s"
@@ -1372,16 +1372,18 @@ MCP Parameters:
           - org-headline://{absolute-path}#{headline-path}
           - org-id://{id}
   current_state - Current TODO state (empty string for no state)
-  new_state - New TODO state (must be in `org-todo-keywords')"
+  new_state - New TODO state (must be a keyword valid in the target file,
+              including its own #+TODO / #+SEQ_TODO lines)"
   (let* ((parsed (anvil-org--parse-resource-uri uri))
          (file-path (car parsed))
          (headline-path (cdr parsed)))
-    (anvil-org--validate-todo-state new_state)
     (anvil-org--modify file-path "update"
                                 `((previous_state
                                    .
                                    ,(or current_state ""))
                                   (new_state . ,new_state))
+      ;; Validate inside the target buffer so per-file keywords count.
+      (anvil-org--validate-todo-state new_state)
       (anvil-org--goto-headline-from-uri
        headline-path (string-prefix-p anvil-org--uri-id-prefix uri))
 
@@ -1425,7 +1427,8 @@ MCP Parameters:
   "Add a new TODO item to an Org file.
 Creates an Org ID for the new headline and returns its ID-based URI.
 TITLE is the headline text.
-TODO_STATE is the TODO state from `org-todo-keywords'.
+TODO_STATE is a TODO keyword valid in the target file
+\(`org-todo-keywords-1' in its buffer).
 PARENT_URI is the URI of the parent item.
 BODY is optional body text.
 AFTER_URI is optional URI of sibling to insert after.
@@ -1435,7 +1438,8 @@ wire form, or empty string for no tags.
 
 MCP Parameters:
   title - The headline text
-  todo_state - TODO state from `org-todo-keywords'
+  todo_state - TODO keyword valid in the target file, including its own
+               #+TODO / #+SEQ_TODO lines
   parent_uri - Parent item URI
                Formats:
                  - org-headline://{absolute-path}#{headline-path}
@@ -1450,7 +1454,6 @@ MCP Parameters:
   position - \"first\" to insert as parent's first child (optional;
              mutually exclusive with after_uri)"
   (anvil-org--validate-headline-title title)
-  (anvil-org--validate-todo-state todo_state)
   (let* ((tag-list (anvil-org--validate-and-normalize-tags tags))
          file-path
          parent-path
@@ -1480,6 +1483,8 @@ MCP Parameters:
                                    .
                                    ,(file-name-nondirectory file-path))
                                   (title . ,title))
+      ;; Validate inside the target buffer so per-file keywords count.
+      (anvil-org--validate-todo-state todo_state)
       (let ((parent-level
              (anvil-org--navigate-to-parent-or-top
               parent-path parent-id)))
@@ -1514,37 +1519,43 @@ MCP Parameters:
         (when tag-list
           (org-set-tags tag-list))
 
-        ;; Add body if provided
-        (if body
-            (progn
-              (end-of-line)
-              ;; Child headings have a trailing \n; top-level ones don't.
-              ;; Skip past it so the drawer (inserted at the heading line
-              ;; by org-id-get-create) ends up before our blank line.
-              (let* ((has-nl (looking-at "\n"))
-                     (before (if has-nl "\n" "\n\n")))
-                (when has-nl (forward-char 1))
-                ;; Remove any blank lines already at insertion point so
-                ;; existing spacing doesn't stack with ours.
-                (delete-region
-                 (point)
-                 (progn (skip-chars-forward "\n") (point)))
-                ;; Normalise body: strip boundary newlines, collapse
-                ;; internal runs of 3+ \n so the result never exceeds \n\n.
-                (let* ((trimmed (string-trim body "\n+" "\n+"))
-                       (clean (replace-regexp-in-string
-                               "\n\n\n+" "\n\n" trimmed)))
-                  (insert before clean "\n\n")))
-              ;; Step back inside the new entry: the insert can leave
-              ;; point at the beginning of the next heading, where
-              ;; org-back-to-heading stays put and org-id-get-create
-              ;; would return (or mint) the neighbouring heading's ID.
-              (skip-chars-backward "\n")
-              (org-back-to-heading t))
-          ;; No body - ensure newline after heading
-          (end-of-line)
-          (unless (looking-at "\n")
-            (insert "\n")))))))
+        ;; Remember the new heading itself.  A backward search cannot recover
+        ;; it once the body is in place: a body may legitimately contain
+        ;; deeper sub-headings, and the nearest preceding heading is then the
+        ;; LAST of those, not the task.  The marker tracks the insertions.
+        (let ((heading (copy-marker (line-beginning-position))))
+          (unwind-protect
+              ;; Add body if provided
+              (if body
+                  (progn
+                    (end-of-line)
+                    ;; Child headings have a trailing \n; top-level ones don't.
+                    ;; Skip past it so the drawer (inserted at the heading line
+                    ;; by org-id-get-create) ends up before our blank line.
+                    (let* ((has-nl (looking-at "\n"))
+                           (before (if has-nl "\n" "\n\n")))
+                      (when has-nl (forward-char 1))
+                      ;; Remove any blank lines already at insertion point so
+                      ;; existing spacing doesn't stack with ours.
+                      (delete-region
+                       (point)
+                       (progn (skip-chars-forward "\n") (point)))
+                      ;; Normalise body: strip boundary newlines, collapse
+                      ;; internal runs of 3+ \n so the result never exceeds \n\n.
+                      (let* ((trimmed (string-trim body "\n+" "\n+"))
+                             (clean (replace-regexp-in-string
+                                     "\n\n\n+" "\n\n" trimmed)))
+                        (insert before clean "\n\n")))
+                    ;; Back to the task, so the completion step's
+                    ;; org-id-get-create stamps it and not a body sub-heading
+                    ;; (nor, when the subtree is followed by a sibling, the
+                    ;; neighbouring heading).
+                    (goto-char heading))
+                ;; No body - ensure newline after heading
+                (end-of-line)
+                (unless (looking-at "\n")
+                  (insert "\n")))
+            (set-marker heading nil)))))))
 
 (defun anvil-org--handle-outline-resource (params)
   "Handler for org://{filename}/outline template.
@@ -2256,7 +2267,8 @@ Parameters:
                   Use empty string \"\" if headline has no TODO state
                   Must match actual state or tool will error
   new_state - New TODO state to set (string, required)
-              Must be valid keyword from org-todo-keywords
+              Must be a keyword valid in the target file, including
+              its own #+TODO / #+SEQ_TODO lines
 
 Returns JSON object:
   success - Always true on success (boolean)
@@ -2280,7 +2292,8 @@ Parameters:
   title - Headline text without TODO state or tags (string, required)
           Cannot be empty or whitespace-only
           Cannot contain newlines
-  todo_state - TODO keyword from org-todo-keywords (string, required)
+  todo_state - TODO keyword valid in the target file, including its own
+               #+TODO / #+SEQ_TODO lines (string, required)
   tags - Tags for the headline (string, required)
          Single tag: \"urgent\"
          Multiple tags: JSON array literal, e.g. \"[\\\"work\\\",\\\"urgent\\\"]\"

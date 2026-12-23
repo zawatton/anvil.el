@@ -1,4 +1,5 @@
 ;;; anvil-context.el --- Reversible context compression for agents -*- lexical-binding: t; -*-
+;;; anvil-audit: tools-wrapped-at-registration
 
 ;; Copyright (C) 2026 zawatton
 
@@ -21,6 +22,8 @@
 ;; no model download, no external service, and no semantic claims.  It
 ;; routes by content type, emits a compact view, and stores the original
 ;; under `anvil-state' so the caller can retrieve it on demand.
+
+;;; anvil-audit: tools-wrapped-at-registration
 
 ;;; Code:
 

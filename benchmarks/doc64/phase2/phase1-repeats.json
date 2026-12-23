@@ -1,0 +1,356 @@
+{
+ "date": "2026-12-22",
+ "model": "gpt-6.1-sol",
+ "effort": "high",
+ "codex": "codex-cli 0.179.0",
+ "base_commit": "e033dcc",
+ "inputs_sha256": {
+  "a": "3536e8dcc8a21260194aff46aa25d3913c5724a77ffd412cdde06d6c2ecf8e12",
+  "c": "d630fb73f5ea8df285aa9846e766d571fd7b63b7f2e829c72193765151f5b4c5"
+ },
+ "correctness": "graded by benchmarks/doc64/grade.py",
+ "runs": [
+  {
+   "task": "a",
+   "arm": "mcp",
+   "repeat": 1,
+   "exit": 0,
+   "seconds": 15.1,
+   "usage": {
+    "input_tokens": 51734,
+    "cached_input_tokens": 34240,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 261,
+    "reasoning_output_tokens": 36
+   },
+   "calls": 3,
+   "tokens": 17755,
+   "answer_sha256": "42d248b4308d423f14a8ada2807aa8628f964217ede4fa103d91e3af6b4ee073",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "a",
+   "arm": "mcp",
+   "repeat": 2,
+   "exit": 0,
+   "seconds": 13.8,
+   "usage": {
+    "input_tokens": 51722,
+    "cached_input_tokens": 34236,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 214,
+    "reasoning_output_tokens": 0
+   },
+   "calls": 3,
+   "tokens": 17700,
+   "answer_sha256": "1a5ab6582488e2156606d08e13d04db9e87f3b40a6a5bcafe6afb3f16505aa36",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "a",
+   "arm": "mcp",
+   "repeat": 3,
+   "exit": 0,
+   "seconds": 16.6,
+   "usage": {
+    "input_tokens": 51840,
+    "cached_input_tokens": 51192,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 256,
+    "reasoning_output_tokens": 60
+   },
+   "calls": 3,
+   "tokens": 904,
+   "answer_sha256": "f03b4053946f480b4efab0272e89d9756b17d98bfd5e3b75cc238cf7e72a3200",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "a",
+   "arm": "shell-skill",
+   "repeat": 1,
+   "exit": 0,
+   "seconds": 23.2,
+   "usage": {
+    "input_tokens": 52144,
+    "cached_input_tokens": 46430,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 560,
+    "reasoning_output_tokens": 161
+   },
+   "calls": 4,
+   "tokens": 6274,
+   "answer_sha256": "09c90990dbdb420c499718f7bcfe6d2d05940452f82e60746c8c4729f48d424e",
+   "verdict": "incorrect",
+   "reason": "answer admits failure: 'command failed'"
+  },
+  {
+   "task": "a",
+   "arm": "shell-skill",
+   "repeat": 2,
+   "exit": 0,
+   "seconds": 21.7,
+   "usage": {
+    "input_tokens": 51921,
+    "cached_input_tokens": 46311,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 449,
+    "reasoning_output_tokens": 82
+   },
+   "calls": 4,
+   "tokens": 6059,
+   "answer_sha256": "436c8e090fc1e9ba0f3656584500ed84b1171d2bc32753ffe53535b9099c8ef4",
+   "verdict": "incorrect",
+   "reason": "answer admits failure: 'command failed'"
+  },
+  {
+   "task": "a",
+   "arm": "shell-skill",
+   "repeat": 3,
+   "exit": 0,
+   "seconds": 18.8,
+   "usage": {
+    "input_tokens": 51903,
+    "cached_input_tokens": 34278,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 440,
+    "reasoning_output_tokens": 68
+   },
+   "calls": 4,
+   "tokens": 18065,
+   "answer_sha256": "8d9fd6dc06aa742bd6479d327f59590f6a148905332fef42ba54f51fd98ad98b",
+   "verdict": "incorrect",
+   "reason": "answer admits failure: 'command failed'"
+  },
+  {
+   "task": "a",
+   "arm": "shell",
+   "repeat": 1,
+   "exit": 0,
+   "seconds": 25.9,
+   "usage": {
+    "input_tokens": 72280,
+    "cached_input_tokens": 52888,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 605,
+    "reasoning_output_tokens": 109
+   },
+   "calls": 6,
+   "tokens": 19997,
+   "answer_sha256": "810d06587aa3bfb2b461d14d11b5be069c12dff93523060e00b89e27212b2826",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "a",
+   "arm": "shell",
+   "repeat": 2,
+   "exit": 0,
+   "seconds": 30.1,
+   "usage": {
+    "input_tokens": 77908,
+    "cached_input_tokens": 67717,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 909,
+    "reasoning_output_tokens": 275
+   },
+   "calls": 6,
+   "tokens": 11100,
+   "answer_sha256": "115f5d84bc359317bf6ca7d138f86728c299d43c48a128f99d6de8ddff6ba83e",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "a",
+   "arm": "shell",
+   "repeat": 3,
+   "exit": 0,
+   "seconds": 36.3,
+   "usage": {
+    "input_tokens": 101064,
+    "cached_input_tokens": 78312,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 907,
+    "reasoning_output_tokens": 314
+   },
+   "calls": 8,
+   "tokens": 23659,
+   "answer_sha256": "18c34df95cdeddd663ec05cc9d4ded0ec932adc24c3986bea17ad9ee017eca6a",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "c",
+   "arm": "mcp",
+   "repeat": 1,
+   "exit": 0,
+   "seconds": 16.3,
+   "usage": {
+    "input_tokens": 70707,
+    "cached_input_tokens": 43649,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 338,
+    "reasoning_output_tokens": 28
+   },
+   "calls": 3,
+   "tokens": 27396,
+   "answer_sha256": "79a52a8a80bd6b7ff45f1c1ebcc5f5b12d2b82760de09916995ba8b242985615",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "c",
+   "arm": "mcp",
+   "repeat": 2,
+   "exit": 0,
+   "seconds": 19.3,
+   "usage": {
+    "input_tokens": 51778,
+    "cached_input_tokens": 34202,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 439,
+    "reasoning_output_tokens": 118
+   },
+   "calls": 3,
+   "tokens": 18015,
+   "answer_sha256": "d9acbb8f176935496773fe808d31283aaf62bbce8ded82841d0a1593b9263b2d",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "c",
+   "arm": "mcp",
+   "repeat": 3,
+   "exit": 0,
+   "seconds": 18.6,
+   "usage": {
+    "input_tokens": 51793,
+    "cached_input_tokens": 34210,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 393,
+    "reasoning_output_tokens": 83
+   },
+   "calls": 3,
+   "tokens": 17976,
+   "answer_sha256": "48e85c7f9d0e68079863b9a81d0f2e5e0246cde4b0c0ceaa075650e3c38c3729",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "c",
+   "arm": "shell-skill",
+   "repeat": 1,
+   "exit": 0,
+   "seconds": 22.7,
+   "usage": {
+    "input_tokens": 52088,
+    "cached_input_tokens": 46413,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 558,
+    "reasoning_output_tokens": 177
+   },
+   "calls": 4,
+   "tokens": 6233,
+   "answer_sha256": "36ee36f82e93b1180c29206a0c44254311905e275de39a9390b13d50a7e27bc3",
+   "verdict": "incorrect",
+   "reason": "answer admits failure: 'command failed'"
+  },
+  {
+   "task": "c",
+   "arm": "shell-skill",
+   "repeat": 2,
+   "exit": 0,
+   "seconds": 19.1,
+   "usage": {
+    "input_tokens": 34422,
+    "cached_input_tokens": 29031,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 508,
+    "reasoning_output_tokens": 269
+   },
+   "calls": 2,
+   "tokens": 5899,
+   "answer_sha256": "9e7177bff297c96ef69255932107d24f178cbbcc14c5a970d41e100d6723a91c",
+   "verdict": "incorrect",
+   "reason": "answer admits failure: 'command failed'"
+  },
+  {
+   "task": "c",
+   "arm": "shell-skill",
+   "repeat": 3,
+   "exit": 0,
+   "seconds": 20.1,
+   "usage": {
+    "input_tokens": 51856,
+    "cached_input_tokens": 34264,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 402,
+    "reasoning_output_tokens": 51
+   },
+   "calls": 4,
+   "tokens": 17994,
+   "answer_sha256": "e8401bdda43cc5d848d327988bae2213dde4c7481627fbc6fdd672cbf265cde2",
+   "verdict": "incorrect",
+   "reason": "answer admits failure: 'command failed'"
+  },
+  {
+   "task": "c",
+   "arm": "shell",
+   "repeat": 1,
+   "exit": 0,
+   "seconds": 39.0,
+   "usage": {
+    "input_tokens": 70819,
+    "cached_input_tokens": 52259,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 1411,
+    "reasoning_output_tokens": 203
+   },
+   "calls": 6,
+   "tokens": 19971,
+   "answer_sha256": "c5aaad6ec31aab6d8590bac487be8880d5094ed59026dc1b13cf70b97e49d5f9",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "c",
+   "arm": "shell",
+   "repeat": 2,
+   "exit": 0,
+   "seconds": 37.0,
+   "usage": {
+    "input_tokens": 70395,
+    "cached_input_tokens": 68786,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 1309,
+    "reasoning_output_tokens": 106
+   },
+   "calls": 6,
+   "tokens": 2918,
+   "answer_sha256": "496a080470541c878165c27de3d5d98f5e8c45c92a77d39e4641854fd4613e0e",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  },
+  {
+   "task": "c",
+   "arm": "shell",
+   "repeat": 3,
+   "exit": 0,
+   "seconds": 35.9,
+   "usage": {
+    "input_tokens": 74180,
+    "cached_input_tokens": 65912,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 1126,
+    "reasoning_output_tokens": 65
+   },
+   "calls": 6,
+   "tokens": 9394,
+   "answer_sha256": "16079ea57fc26807c29fc6091d521c2f2d5018b7782e9fca1f2f56aa3b7a4644",
+   "verdict": "correct",
+   "reason": "matches expected data"
+  }
+ ]
+}

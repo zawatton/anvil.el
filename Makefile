@@ -1,4 +1,4 @@
-.PHONY: test test-all lint byte-compile clean sync-toml-filters check-toml-filters-sync
+.PHONY: test test-all test-code-mode lint lint-package byte-compile clean sync-toml-filters check-toml-filters-sync
 
 # Pin the temp directory for every recipe below.
 #
@@ -24,14 +24,21 @@ export TEMP   := /tmp
 export TMP    := /tmp
 
 test:
-	eask test ert tests/anvil-test.el
+	eask emacs --batch -Q -L . -L tests -l ert -l tests/anvil-test.el \
+		-f ert-run-tests-batch-and-exit
 
 test-all:
 	emacs --batch --eval '(setq load-prefer-newer t)' -L . -l anvil-dev -f anvil-dev-test-run-all-batch
 
-lint:
-	eask lint package
+# Linux only; needs bubblewrap, libseccomp and the full git history.
+test-code-mode:
+	python3 scripts/test-code-mode.py
+
+lint: lint-package
 	eask lint checkdoc
+
+lint-package:
+	bash scripts/lint-package.sh
 
 byte-compile:
 	eask compile

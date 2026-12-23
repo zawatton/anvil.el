@@ -89,6 +89,238 @@ Anything else explicitly provided is truthy."
    ((null value) default)
    (t t)))
 
+(defcustom anvil-file-max-inline-read-bytes 1048576
+  "Maximum raw bytes returned by an inline `anvil-file-read'.
+Positive values bound both an unpaginated body and the selected raw
+bytes of a paginated response.  Nil, zero, or a negative value restores
+the legacy full-file loader."
+  :type '(choice (const :tag "Use legacy full-file reads" nil) integer)
+  :group 'anvil)
+
+(defconst anvil-file--stream-chunk-bytes 65536
+  "Raw bytes read per chunk while scanning a paginated file.")
+
+(defconst anvil-file--stream-yield-chunks 16
+  "Number of paginated file chunks scanned between cooperative yields.")
+
+(defconst anvil-file--stream-yield-seconds 0.001
+  "Seconds yielded after each group of paginated file chunks.")
+
+(defun anvil-file--validate-read-range (offset limit)
+  "Validate OFFSET and LIMIT and return their normalized pair.
+OFFSET must be nil or a non-negative integer.  LIMIT must be nil or a
+positive integer.  Validation deliberately precedes all path and body
+operations."
+  (unless (or (null offset)
+              (and (integerp offset) (>= offset 0)))
+    (error "file-read offset must be a non-negative integer"))
+  (unless (or (null limit)
+              (and (integerp limit) (> limit 0)))
+    (error "file-read limit must be a positive integer"))
+  (list (or offset 0) limit))
+
+(defun anvil-file--parse-read-decimal (value name positive)
+  "Parse optional ASCII decimal VALUE for read argument NAME.
+When POSITIVE is non-nil, reject zero as well as malformed values."
+  (when value
+    (unless (and (stringp value)
+                 (string-match-p "\\`[0-9]+\\'" value))
+      (error "file-read %s must be an ASCII decimal integer" name))
+    (let ((number (string-to-number value)))
+      (when (and positive (zerop number))
+        (error "file-read %s must be a positive integer" name))
+      number)))
+
+(defun anvil-file--inline-read-enabled-p ()
+  "Return non-nil when the configured inline read bound is enabled."
+  (cond
+   ((or (null anvil-file-max-inline-read-bytes)
+        (and (integerp anvil-file-max-inline-read-bytes)
+             (<= anvil-file-max-inline-read-bytes 0)))
+    nil)
+   ((and (integerp anvil-file-max-inline-read-bytes)
+         (> anvil-file-max-inline-read-bytes 0))
+    t)
+   (t
+    (error "anvil-file-max-inline-read-bytes must be nil or an integer"))))
+
+(defun anvil-file--attribute-identity (attributes)
+  "Return a stable file identity from ATTRIBUTES on Emacs 28 and later."
+  (if (fboundp 'file-attribute-file-identifier)
+      (file-attribute-file-identifier attributes)
+    (list (file-attribute-inode-number attributes)
+          (file-attribute-device-number attributes))))
+
+(defun anvil-file--file-generation (target)
+  "Return TARGET's regular-file identity, size, and modification generation."
+  (let ((attributes (file-attributes target 'integer)))
+    (when (and attributes (file-regular-p target)
+               (null (file-attribute-type attributes)))
+      (list :identity (anvil-file--attribute-identity attributes)
+            :size (file-attribute-size attributes)
+            :mtime (file-attribute-modification-time attributes)))))
+
+(defun anvil-file--signal-unbounded-overflow (size cap lower-bound)
+  "Signal an inline read overflow of SIZE against CAP.
+LOWER-BOUND distinguishes a capped observation from an exact stat size."
+  (error
+   (concat "File is too large for inline reading (%s%d bytes; "
+           "maximum %d bytes). Retry with pagination, for example "
+           "offset=0 and limit=200.")
+   (if lower-bound "at least " "") size cap))
+
+(defun anvil-file--insert-capped-unbounded (target cap)
+  "Insert decoded TARGET into the current buffer, bounded by CAP raw bytes.
+At most CAP+1 bytes are read.  A successful prefix is decoded as UTF-8
+without reopening TARGET."
+  (let* ((generation (anvil-file--file-generation target))
+         (size (and generation (plist-get generation :size))))
+    (unless generation
+      (error "File changed before it could be read; retry the request"))
+    (when (> size cap)
+      (anvil-file--signal-unbounded-overflow size cap nil))
+    (set-buffer-multibyte nil)
+    (let ((coding-system-for-read 'no-conversion))
+      (insert-file-contents-literally target nil 0 (1+ cap)))
+    (when (> (buffer-size) cap)
+      (erase-buffer)
+      (anvil-file--signal-unbounded-overflow (1+ cap) cap t))
+    ;; Decode the bounded raw prefix in place.  Do not create a second raw
+    ;; string while the buffer still retains the original CAP bytes.
+    (set-buffer-multibyte t)
+    (decode-coding-region (point-min) (point-max) 'utf-8)))
+
+(defun anvil-file--signal-stream-changed ()
+  "Signal a content-free diagnostic for a changing streamed file."
+  (error "File changed while it was being read; retry the request"))
+
+(defun anvil-file--signal-page-overflow (cap)
+  "Signal a content-free diagnostic for a selected page over CAP bytes."
+  (error
+   (concat "Selected page exceeds the inline maximum of %d bytes. "
+           "Retry with a lower limit or use a filtered or region tool.")
+   cap))
+
+(defun anvil-file--abort-page-overflow
+    (page-buffer chunk-buffer target initial cap)
+  "Erase retained bytes and reject TARGET's overflowing page.
+PAGE-BUFFER and CHUNK-BUFFER are cleared before any error can escape.
+INITIAL is revalidated so a race already observed by this read retains
+the existing content-free changed-file precedence."
+  (with-current-buffer page-buffer
+    (erase-buffer))
+  (with-current-buffer chunk-buffer
+    (erase-buffer))
+  (unless (equal initial (anvil-file--file-generation target))
+    (anvil-file--signal-stream-changed))
+  (anvil-file--signal-page-overflow cap))
+
+(defun anvil-file--read-streamed-page (target offset limit cap)
+  "Scan TARGET once, retaining bounded OFFSET/LIMIT pages for possible EOLs.
+LF and CR candidates each retain at most CAP+1 raw bytes.  Observing LF rules
+out CR-only decoding.  Reject as soon as every possible page exceeds CAP."
+  (let* ((initial (anvil-file--file-generation target))
+         (size (and initial (plist-get initial :size)))
+         (page (generate-new-buffer " *anvil-file-page*"))
+         (cr-page (generate-new-buffer " *anvil-file-cr-page*"))
+         (chunk (generate-new-buffer " *anvil-file-chunk*"))
+         ;; Candidate state: buffer, line index, selected bytes, overflow,
+         ;; and whether its last byte was a delimiter.
+         (lf (vector page 0 0 nil nil))
+         (cr (vector cr-page 0 0 nil nil))
+         (cursor 0) (chunks 0) (scanned 0)
+         (has-lf nil) (has-cr nil) (has-lone-lf nil) (previous-cr nil))
+    (unwind-protect
+        (progn
+          (unless initial (anvil-file--signal-stream-changed))
+          (dolist (buffer (list page cr-page chunk))
+            (with-current-buffer buffer (set-buffer-multibyte nil)))
+          (cl-labels
+              ((reject-if-known ()
+                 (when (and (aref lf 3) (or has-lf (aref cr 3)))
+                   (with-current-buffer cr-page (erase-buffer))
+                   (anvil-file--abort-page-overflow page chunk target initial cap)))
+               (append-range (state begin end)
+                 (when (and (<= offset (aref state 1))
+                            (< (aref state 1) (+ offset limit))
+                            (not (aref state 3)))
+                   (let* ((length (- end begin))
+                          (take (min length (- (1+ cap) (aref state 2)))))
+                     (with-current-buffer (aref state 0)
+                       (insert-buffer-substring chunk begin (+ begin take)))
+                     (aset state 2 (+ (aref state 2) take))
+                     (when (> (aref state 2) cap) (aset state 3 t))
+                     (reject-if-known))))
+               (scan-candidate (state delimiter)
+                 (goto-char (point-min))
+                 (let ((begin (point-min)))
+                   (while (search-forward delimiter nil t)
+                     (append-range state begin (point))
+                     (aset state 1 (1+ (aref state 1)))
+                     (setq begin (point)))
+                   (append-range state begin (point-max))
+                   (when (> (buffer-size) 0)
+                     (aset state 4 (= (char-before (point-max)) (aref delimiter 0)))))))
+            (while (< cursor size)
+              (let ((end (min size (+ cursor anvil-file--stream-chunk-bytes))))
+                (condition-case nil
+                    (with-current-buffer chunk
+                      (erase-buffer)
+                      (let ((coding-system-for-read 'no-conversion))
+                        (insert-file-contents-literally target nil cursor end))
+                      (unless (= (buffer-size) (- end cursor))
+                        (anvil-file--signal-stream-changed))
+                      (setq scanned (+ scanned (buffer-size)))
+                      (goto-char (point-min))
+                      (while (re-search-forward "[\r\n]" nil t)
+                        (if (= (char-before) ?\r)
+                            (setq has-cr t)
+                          (setq has-lf t)
+                          (unless (if (= (1- (point)) (point-min))
+                                      previous-cr
+                                    (= (char-before (1- (point))) ?\r))
+                            (setq has-lone-lf t))))
+                      (setq previous-cr (and (> (buffer-size) 0)
+                                             (= (char-before (point-max)) ?\r)))
+                      (reject-if-known)
+                      (scan-candidate lf "\n")
+                      (unless has-lf (scan-candidate cr "\r"))
+                      (reject-if-known))
+                  (file-error
+                   (with-current-buffer page (erase-buffer))
+                   (with-current-buffer cr-page (erase-buffer))
+                   (with-current-buffer chunk (erase-buffer))
+                   (anvil-file--signal-stream-changed)))
+                (setq cursor end chunks (1+ chunks))
+                (when (= (% chunks anvil-file--stream-yield-chunks) 0)
+                  (accept-process-output nil anvil-file--stream-yield-seconds))))
+            (unless (and (= scanned size)
+                         (equal initial (anvil-file--file-generation target)))
+              (with-current-buffer page (erase-buffer))
+              (with-current-buffer cr-page (erase-buffer))
+              (with-current-buffer chunk (erase-buffer))
+              (anvil-file--signal-stream-changed))
+            (let* ((state (if (and (not has-lf) has-cr) cr lf))
+                   (coding (cond ((and (not has-lf) has-cr) 'utf-8-mac)
+                                 ((and has-lf (not has-lone-lf)) 'utf-8-dos)
+                                 (t 'utf-8-unix)))
+                   (total (+ (aref state 1)
+                             (if (and (> size 0) (not (aref state 4))) 1 0))))
+              (when (aref state 3)
+                (with-current-buffer cr-page (erase-buffer))
+                (anvil-file--abort-page-overflow page chunk target initial cap))
+              (with-current-buffer chunk (erase-buffer))
+              (let ((content
+                     (with-current-buffer (aref state 0)
+                       (set-buffer-multibyte t)
+                       (decode-coding-region (point-min) (point-max) coding)
+                       (prog1 (buffer-substring-no-properties (point-min) (point-max))
+                         (erase-buffer)))))
+                (list :content content :total-lines total
+                      :lines-returned (max 0 (min limit (- total offset))))))))
+      (dolist (buffer (list page cr-page chunk))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (defcustom anvil-file-delta-cache-max-entries 16
   "Maximum number of session baselines retained for `anvil-file-read-delta'."
   :type 'integer
@@ -153,36 +385,97 @@ Anything else explicitly provided is truthy."
       (ignore-errors (delete-file old-file))
       (ignore-errors (delete-file new-file)))))
 
+
+(defun anvil-file--stream-eol-mode (target initial)
+  "Detect TARGET's UTF-8 autodetected EOL mode against INITIAL generation."
+  (let ((size (plist-get initial :size))
+        (cursor 0) (chunks 0) (has-lf nil) (has-cr nil)
+        (has-crlf nil) (has-lone-lf nil) (previous-cr nil))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (while (< cursor size)
+        (let* ((end (min size (+ cursor anvil-file--stream-chunk-bytes)))
+               (expected (- end cursor)))
+          (erase-buffer)
+          (let ((coding-system-for-read 'no-conversion))
+            (insert-file-contents-literally target nil cursor end))
+          (unless (= (buffer-size) expected)
+            (anvil-file--signal-stream-changed))
+          (goto-char (point-min))
+          (while (re-search-forward "[\r\n]" nil t)
+            (let ((byte (char-before))
+                  (at-start (= (1- (point)) (point-min))))
+              (cond
+               ((= byte ?\r) (setq has-cr t))
+               ((= byte ?\n)
+                (setq has-lf t)
+                (if (or (and at-start previous-cr)
+                        (and (not at-start)
+                             (= (char-before (1- (point))) ?\r)))
+                    (setq has-crlf t)
+                  (setq has-lone-lf t))))))
+          (setq previous-cr (and (> (buffer-size) 0)
+                                 (= (char-before (point-max)) ?\r)))
+          (setq cursor end chunks (1+ chunks))
+          (when (= (% chunks anvil-file--stream-yield-chunks) 0)
+            (accept-process-output nil anvil-file--stream-yield-seconds))))
+      (unless (equal initial (anvil-file--file-generation target))
+        (anvil-file--signal-stream-changed)))
+    (cond
+     ((and has-lf has-crlf (not has-lone-lf)) 'crlf)
+     ((and (not has-lf) has-cr) 'cr)
+     (t 'lf))))
+
+
 ;;;; --- file: read ---------------------------------------------------------
 
 (defun anvil-file-read (path &optional offset limit)
   "Read file PATH and return its content as a string.
 OFFSET is the 0-based line offset to start from (default 0).
-LIMIT is the maximum number of lines to return (default all).
+LIMIT is a positive integer maximum number of lines (default all).
+Large files require a positive LIMIT so their selected page can be streamed.
 Returns (:file PATH :content STR :total-lines N :offset OFFSET
          :lines-returned N :warnings LIST).
 :warnings is nil when the file has no visited buffer or is in-sync;
 otherwise a list of human-readable strings flagging divergence
 (see `anvil-file-warn-if-diverged')."
-  (let* ((abs (anvil--prepare-path path))
-         (warnings (anvil-file-warn-if-diverged abs)))
-    (with-temp-buffer
-      (anvil--insert-file abs)
-      (let ((total (count-lines (point-min) (point-max)))
-            (off (or offset 0))
-            (lim limit))
-        (goto-char (point-min))
-        (forward-line off)
-        (let* ((beg (point))
-               (end (if lim
-                        (progn (forward-line lim) (point))
-                      (point-max)))
-               (content (buffer-substring-no-properties beg end))
-               (lines-returned (count-lines beg end)))
-          (list :file abs :content content
-                :total-lines total :offset off
-                :lines-returned lines-returned
-                :warnings warnings))))))
+  (pcase-let* ((`(,off ,lim) (anvil-file--validate-read-range offset limit))
+               (_enabled (anvil-file--inline-read-enabled-p))
+               (abs (anvil--prepare-path path))
+               (warnings (anvil-file-warn-if-diverged abs)))
+    (if _enabled
+        (let ((target (file-truename abs))
+              (cap anvil-file-max-inline-read-bytes))
+          (if lim
+              (let ((page (anvil-file--read-streamed-page target off lim cap)))
+                (list :file abs :content (plist-get page :content)
+                      :total-lines (plist-get page :total-lines) :offset off
+                      :lines-returned (plist-get page :lines-returned)
+                      :warnings warnings))
+            (with-temp-buffer
+              (anvil-file--insert-capped-unbounded target cap)
+              (let ((total (count-lines (point-min) (point-max))))
+                (goto-char (point-min))
+                (forward-line off)
+                (let ((beg (point)) (end (point-max)))
+                  (let ((content (buffer-substring-no-properties beg end))
+                        (lines-returned (count-lines beg end)))
+                    (erase-buffer)
+                    (list :file abs :content content :total-lines total
+                          :offset off :lines-returned lines-returned
+                          :warnings warnings)))))))
+      (with-temp-buffer
+        (anvil--insert-file abs)
+        (let ((total (count-lines (point-min) (point-max))))
+          (goto-char (point-min))
+          (forward-line off)
+          (let* ((beg (point))
+                 (end (if lim (progn (forward-line lim) (point)) (point-max))))
+            (list :file abs
+                  :content (buffer-substring-no-properties beg end)
+                  :total-lines total :offset off
+                  :lines-returned (count-lines beg end)
+                  :warnings warnings)))))))
 
 (defun anvil-file-read-delta (path &optional reset)
   "Read PATH with a session baseline cache and return full/delta states.
@@ -1225,7 +1518,9 @@ LIMIT (end-start+1) when the caller did not supply explicit values."
 
 (defun anvil-file--tool-read (path &optional offset limit)
   "Read file at PATH and return its content.
-Supports optional line-based pagination.  PATH may also be a
+Supports optional line-based pagination; LIMIT, when supplied, must be
+a positive ASCII decimal integer.  Large files require pagination.
+PATH may also be a
 `file://PATH[#L<s>-<e>]' citation URI emitted by the disclosure
 Layer-1 / Layer-2 tools; the embedded line range seeds offset/limit
 when the caller did not supply them.
@@ -1238,12 +1533,8 @@ MCP Parameters:
     (require 'anvil-uri nil t)
     (pcase-let ((`(,p ,off-str ,lim-str)
                  (anvil-file--read-normalize-uri-args path offset limit)))
-      (let ((off (if (and off-str (not (string-empty-p off-str)))
-                     (string-to-number off-str)
-                   nil))
-            (lim (if (and lim-str (not (string-empty-p lim-str)))
-                     (string-to-number lim-str)
-                   nil)))
+      (let ((off (anvil-file--parse-read-decimal off-str "offset" nil))
+            (lim (anvil-file--parse-read-decimal lim-str "limit" t)))
         (format "%S" (anvil-file-read p off lim))))))
 
 (defun anvil-file--tool-read-delta (path &optional reset)
@@ -2559,8 +2850,8 @@ either a plain absolute path or a `file://PATH[#L<start>[-<end>]]'
 citation URI emitted by Layer 1 (`file-outline') / Layer 2
 (`file-read-snippet') — the URI's line range becomes the default
 offset/limit.  Returns the file content as a string.  For large
-files, use `file-read-snippet' (Layer 2) or pass offset/limit to
-   read specific sections."
+files, use `file-read-snippet' (Layer 2) or pass an offset and a
+positive integer limit to read a specific page."
    :read-only t
    :server-id anvil-file--server-id)
 

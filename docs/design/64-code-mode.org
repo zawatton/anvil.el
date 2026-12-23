@@ -1,0 +1,475 @@
+#+title: Doc 64 — Code Mode: bounded programs over the Anvil tool API
+#+date: 2026-12-18
+#+author: zawatton + Codex
+#+property: status DRAFT
+#+property: scope GENERIC
+#+options: toc:2 num:t
+
+* STATUS
+
+DRAFT — Phase 1 prototype only, opt-in and Linux only. The implementation is in
+code-mode/ and anvil-code-mode.el; open criteria are listed in
+benchmarks/doc64/phase1-results.org. Later phases are design only.
+Depends on Docs 28, 34 and 62. The MVP is read-only and opt-in.
+The 80% reduction is a release criterion, not a claimed production result.
+
+Phase 2 live gate, 2026-12-22: *NO-GO*. Programs can call eight read-only tools, but a capable model with a shell used
+fewer tokens and made no mistakes. The owner cancelled
+the registry-wide wrappers and later phases. See benchmarks/doc64/phase2/results.org.
+
+* Primary evidence and boundaries
+
+Sources checked on 2026-12-18; product documentation can change.
+
+- [[https://www.anthropic.com/engineering/code-execution-with-mcp][Anthropic, Code execution with MCP]] (2025-11-04; currently redirects to
+  /research/code-execution-with-mcp): its example falls from 150,000 to
+  2,000 tokens, a rounded 98.7% reduction. This is an example, not an Anvil
+  benchmark. The useful mechanisms are on-demand tool loading, local
+  filtering, program control flow, persistent files and reusable functions.
+  Keeping intermediate results local reduces disclosure; printing sensitive
+  values still discloses them. That requires a separate enforcement policy.
+- [[https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling][Anthropic, Programmatic tool calling]]: tools become async Python
+  functions inside code execution. The current docs report about 38% fewer
+  billed input tokens on a 75-tool project-management benchmark, unchanged
+  accuracy; sequential one/two-call tau2 workloads cost about 8% more.
+  Intermediate results avoid model context. The allowed_callers setting is
+  guidance, explicitly not an authorization boundary. This API feature is
+  distinct from running an MCP tool in Claude Code.
+- [[https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool][Anthropic, Tool search tool]]: the current example has approximately 55k
+  definition tokens and typically over 85% savings by loading 3–5 tools.
+  defer_loading defers model context; the API request still sends full
+  definitions. Search is a discovery mechanism, not an execution sandbox.
+- [[https://blog.cloudflare.com/code-mode/][Cloudflare, Code Mode]] (2025-09-26): converts MCP tools into a
+  TypeScript API, executes generated code in disposable V8 isolates, and
+  uses bindings to reach approved MCP services with general network access
+  blocked. This post does not establish an Anvil reduction percentage.
+  Its isolation guarantees do not transfer automatically to Elisp eval.
+
+Do not multiply these percentages: they measure different denominators.
+MCP is the transport; code mode is a client/server execution pattern.
+
+* Existing implementation audit
+
+Audit base: Anvil d31b385. File names below refer to this repository unless
+explicitly marked external. The live standalone calls in this session were
+rejected by the tool host: interactive approval unavailable in exec mode.
+This is not evidence of a failed server. Local replay uses GNU Emacs and
+the real Anvil JSON-RPC dispatcher; it does not certify standalone parity.
+
+| Existing component | Verified behavior / remaining gap |
+|--------------------+-----------------------------------|
+| anvil-disclosure.el, Doc 28 | defs-index has bounded Layer-1 rows; file-read-snippet supplies bounded windows; anvil-uri-fetch resolves citation schemes. Reuse these, do not publish a second source index. |
+| anvil-discovery.el | anvil-tools-by-intent reads registry metadata, with query/intent/layer filters. It discovers tools; it does not compose their results outside model context. |
+| Doc 62 | Telemetry, test distillation, delta reads and disclosure budgets already ship. Compare with these optimized paths as well as paginated raw reads. The design index still labels Doc 62 DRAFT; its own document says all phases shipped. This change leaves that unrelated reconciliation alone. |
+| anvil-eval.el | Contrary to the initial premise, emacs-eval already caps printed results at 51,200 characters. Sync timeout is cooperative; non-yielding Lisp requires external containment. nelisp-eval is the pure Elisp evaluator path, not proof of OS isolation. |
+| anvil-file.el | file-read has a 1 MiB inline byte cap and streams bounded pages for larger files. Chunking a large file still sends every requested page to the model unless the host filters it. |
+| anvil-server.el | Registry, schema extraction, raw-handler/encoder metadata and JSON-RPC dispatch already exist. Reuse registration metadata and the policy dispatch seam, not private handler calls that bypass policy. |
+| External NeLisp anvil-standalone | NeLisp-hosted MCP is the intended service. Neither the name nor arbitrary eval establishes filesystem/network/process isolation. Deployment must prove confinement before enabling code-run. |
+
+* Measured baseline and projection
+
+** Protocol
+
+[[file:../../benchmarks/doc64/measure.py][measure.py]] prepares explicit inputs, captures a bounded GNU regexp corpus,
+and drives [[file:../../benchmarks/doc64/replay.el][replay.el]]. Each request is serialized with
+anvil-server-create-tools-call-request and sent through
+anvil-server-process-jsonrpc. The script rejects JSON-RPC and MCP errors.
+It stores exact request/response strings privately in OUT/trace.json and
+counts both UTF-8 bytes and o200k_base tokens per message, then sums them.
+This is a reproducible tokenizer count, not Claude billing or Sol billing.
+HTTP headers, JSONL newlines, initial tools/list, system prompts, model
+reasoning, repeated attention to history, caching and final prose are excluded.
+Consequently these are tool-payload costs, not total agent invoice savings.
+
+The code-mode column serializes a proposed request program and small result
+through a hypothetical MCP envelope. It is an estimate; the functions in
+those programs are specification placeholders. Bindings use short input
+handles. A production API must provide those handles, and charge their
+creation/discovery separately. Cold discovery allowance: add 512 tokens;
+new skill acquisition: additionally charge its actual source and description.
+Do not treat warm skill reuse as free on a first run.
+
+** Workloads from coordinator work
+
+a. Locate nelisp-standalone--regexp-bytecode-src and its reference in a real
+   82,922-line scripts/nelisp-standalone-build.el from the slowcensus1 lane.
+   Direct replay first searches occurrences through emacs-eval calling
+   anvil-file-read-regexp, then reads definition and caller windows using
+   file-read. The oracle locates top-level textual defun markers and symbol
+   occurrences; reference lines are lexical candidates, not proof of all
+   semantic callers. The chosen function has one visible calling occurrence.
+   A production skill must use reader/index edges and disclose dynamic-call
+   incompleteness. No entire 83k-line file is sent to the model.
+b. Summarize a real approximately 1.86 MB bundle of five existing suite logs
+   (full-test, full-test-A, full-test-B, and bytecode-p1-integration runs
+   0924m and 0924j). These are concatenated distinct artifacts, not synthetic
+   padding; overlapping suite runs are intentionally separate. Direct replay
+   paginates at 200 lines. The projection emits one row per suite from the
+   last recognized terminal gate report. Logs without that marker remain
+   UNKNOWN, even when they contain successful-looking intermediate text.
+c. Census actual regexp invocations while fontifying Elisp, Python and shell
+   corpora, each 24 repetitions, in GNU Emacs. Capture pattern, corpus and
+   API execution path (string-match, string-match-p, re-search-forward,
+   re-search-backward, looking-at). Direct replay reads event pages; projection
+   returns event total, unique pattern count and counts by corpus/API.
+   These are runtime observations, not a source grep. They do *not* measure
+   NeLisp native VM versus fallback routes. That route dimension needs a
+   runtime trace adapter and remains an MVP acceptance prerequisite.
+
+Published counts and input identities are in
+[[file:../../benchmarks/doc64/summary.json][summary.json]]. Private source/log contents and raw events are intentionally
+not committed. Exact hashes make changed local inputs detectable; reproducing
+the historic run requires those owner-held artifacts. No padding or fictional
+token measurements may replace missing inputs.
+
+| Task | Calls | Request bytes / tokens | Response bytes / tokens | Direct total tokens | Projected bytes / tokens | Warm reduction | Handler seconds |
+|------+-------+------------------------+-------------------------+---------------------+--------------------------+----------------+-----------------|
+| a | 3 | 947 / 341 | 2596 / 778 | 1119 | 633 / 198 | 82.31% | 0.448 |
+| b | 98 | 21889 / 7051 | 1947917 / 673525 | 680576 | 1001 / 323 | 99.95% | 11.213 |
+| c | 8 | 1774 / 568 | 300915 / 107237 | 107805 | 1179 / 378 | 99.65% | 0.271 |
+
+Tokenizer: tiktoken 0.14.0, o200k_base. Per-call byte/token counts and payload
+hashes are in [[file:../../benchmarks/doc64/traffic.json][traffic.json]]. With the extra 512-token cold discovery
+allowance, projected costs are 710 / 835 / 890 tokens, respectively; task a
+then saves only 36.55%. Thus a passes the numerical warm projection but
+misses the cold criterion. The initial location-known two-call replay was
+887 tokens (77.68% warm reduction); adding the missing search call made the
+task replay complete. Do not claim the whole MVP passes: smaller real
+programs, amortized discovery and actual code-run measurements are required.
+Task b's suite rows are three FAIL and two UNKNOWN, not five successful gates.
+
+The raw-log/event baselines are intentionally the unaggregated direct-call
+workflow. An agent can already write aggregation code using emacs-eval or
+Codex's host and approach the projected output size. Thus these numbers
+measure the opportunity to make that workflow standard and controlled;
+they cannot establish an incremental 80% win over an already optimal host.
+For task a, defs-search + defs-references or code-context-dependencies can
+be cheaper than source windows, subject to indexing and budget constraints.
+Phase 1 must also publish that optimized control. Do not force code mode
+when a single compact direct call wins.
+
+** Reproduction
+
+Install tiktoken in an owner-selected local environment. Supply absolute
+input paths through arguments; no machine paths are baked into scripts.
+Select an idle permitted CPU before invocation. Example (shell variables
+are set by the operator):
+
+#+begin_src sh
+ulimit -v 8388608
+TMPDIR="$PWD/.lane-tmp" TIKTOKEN_CACHE_DIR="$PWD/.lane-tmp/tiktoken-cache" \
+  taskset -c "$IDLE_CPU" timeout 240s python3 benchmarks/doc64/measure.py \
+  --build "$BUILD_SOURCE" --logs "$LOG1" "$LOG2" "$LOG3" "$LOG4" "$LOG5" \
+  --out "$PWD/.lane-tmp/doc64" > "$PWD/.lane-tmp/doc64-measure.log" 2>&1
+#+end_src
+
+The run used CPU 13 after checking CPUs 10,12,13,14. All child Emacs
+processes inherit the 8 GiB virtual-memory ceiling and affinity. The
+requested shared/memguard.md was absent; the relocated cx/briefs/memguard.md
+was read. No build, NeLisp gate or heavy integration check is needed here.
+
+* Proposed contract
+
+** Entry and output
+
+Proposed MCP tool: anvil-code-run, arguments program (Elisp, at most 32 KiB),
+optional workspace id, input handles, expected API revision, and output-bytes
+(default 4096; owner maximum 16384). Limits can only be lowered by callers.
+One workspace has one writer/run at a time. Queueing is bounded; return busy
+instead of blocking the human daemon. Default deadline 30 seconds, CPU
+budget 10 seconds, owner ceilings 120/60. Long work uses a job handle and
+compact status polling, with the same total budgets.
+
+Run the program in a dedicated NeLisp child behind anvil-standalone.
+An isolated dedicated Emacs worker is a compatibility backend. Never eval
+untrusted programs directly in the owner's editor or the MCP supervisor.
+stdout is captured, not forwarded. If no explicit emit occurred, serialize
+the final value. Emit a single envelope containing status, workspace/run id,
+API revision, output, output bytes, truncated flag, omitted-byte count when
+known, duration and a policy-protected artifact handle. The *entire encoded
+response*, including errors and truncation notice, must fit the hard cap.
+UTF-8 slicing occurs on character boundaries after redaction/serialization;
+reserve envelope space first. Cap during capture, not after allocating a
+gigantic printed value. Cycles, deep structures and unprintable values get
+bounded summaries. Mark truncation explicitly and retain full output only
+if owner privacy policy permits it. A capped PASS row cannot imply that
+omitted rows passed. stderr, message and backtraces stay on disk by default.
+
+** Plain functions and searchable API
+
+Generate a namespaced plain Elisp function for every registered Anvil tool,
+for example anvil-api-file-read with keyword arguments and a docstring.
+The wrapper validates typed arguments/results and delegates to the same
+policy-checked dispatch used by direct MCP. Transport-only string arguments
+may get a documented typed adapter; do not silently change nil, false or
+missing-value semantics. Existing printed-plist tools need explicit adapters,
+not eval of returned text. Unsupported tools still have documented stubs
+returning unsupported-backend, not unrestricted fallback evaluation.
+
+Registry generation produces a revision hash, searchable manifest and
+per-tool docs. Layer 1: name, intent, one-line purpose, signature URI, backend,
+read/write/network capabilities, and budget hints, at most 20 hits. Layer 2:
+search by intent/name/description. Layer 3: fetch the selected docstring,
+argument/result types and one small example by versioned URI. Reuse Doc 28
+and anvil-tools-by-intent. Load only index/search/run bootstrap schemas in
+the lane's code-mode profile; direct tools remain available in normal profiles.
+Metadata generation covers all tools; execution permission is a separate
+allowlist. Phase 1 enables read-only tools needed by a–c first.
+
+** Persistence and skills
+
+Workspace id is an unguessable handle bound to authenticated client, owner,
+repo revision and policy hash. Files live in a 0700 scratch directory under
+an owner-selected root, never a shared fixed temporary path. Persist bounded
+JSON/sexp data and helper source across runs; reader evaluation is disabled.
+Do not promise arbitrary heap/process continuation. Fresh workers explicitly
+reload workspace data and selected helper definitions. A crash may discard
+uncommitted state; checkpoint writes are atomic. Default disk quota 256 MiB,
+TTL 24 hours idle; owner can shorten retention. Reset/revoke invalidates
+handles and removes cached capabilities. Cross-lane reuse is opt-in.
+
+Saved skills are versioned Elisp helpers plus signature, description,
+source hash, API revision and declared capabilities. Session-local saving
+does not confer trust. Promotion to an owner-shared catalog requires owner
+approval and review; no auto-load of code from fetched data. Search returns
+pointers; source is fetched on demand and counted. Invalidate stale skills
+when API/policy/source revisions change. Cache input hashes, never infer
+that a persisted PASS still describes the current build.
+
+* Safety and approvals
+
+Elisp function whitelists and cooperative with-timeout are insufficient
+isolation for arbitrary code. On Linux use an OS-confined worker with
+read-only runtime/input mounts, one scratch write root, dropped privileges,
+no inherited sockets/agent credentials/environment secrets, and denied
+process spawning/FFI except through the broker. Start with no network
+namespace egress. Only brokered, allowlisted tools may reach approved
+origins/services. An RPC socket to the broker is an explicit capability,
+not access to the owner's whole Emacs daemon.
+
+Enforce real paths and safe open semantics against symlink traversal and
+TOCTOU; deny paths outside read/write roots. Use ulimit -v 8388608, a memory
+cgroup where available, RLIMIT_CPU, bounded file size/process count, and
+an external timeout watchdog which kills/reaps the worker process group.
+Apply limits at spawn and throughout execution. CPU affinity follows the
+owner's lane allocation. If confinement cannot be established, fail closed.
+Windows requires an equivalent restricted worker/job-object and filesystem/
+network controls before enablement; do not advertise Linux-only controls as
+portable isolation. The isolated Emacs backend obeys the same contract.
+
+Owner policy defines read roots, write roots, network origins, disallowed
+files, sensitive fields, exportable aggregates and retention. Both input
+access and all exit channels are governed: stdout, final value, error text,
+artifact retrieval, telemetry and network writes. Regex secret redaction
+is defense in depth, not proof against encoded leakage. Strict mode denies
+secret-bearing input or passes opaque handles through approved tools; it
+allows only schema-approved declassified aggregates to reach the model.
+Programs never receive broker credentials. Workspace persistence does not
+make private data eligible for later export.
+
+Outer permission to execute code does not approve nested writes/network
+actions. The broker checks each tool call against the intersection of owner
+policy, client approvals and workspace capabilities. A missing grant yields
+approval-required with a compact proposed action, argument hash and run id.
+Resume needs an authenticated client approval bound to that exact action,
+input hashes and policy revision. Do not automatically rerun earlier side
+effects: use an operation journal and idempotency keys, or stop and require
+explicit restart. Revocation takes effect on every nested call. In headless
+clients without interactive approval return a blocked result; never loosen
+policy. Phase 1 avoids side effects outside scratch entirely.
+
+* Client integration
+
+Claude Code discovers anvil-code-run as a normal MCP tool. API-native
+Programmatic Tool Calling and Tool Search are separate optional adapters;
+an MCP server cannot assume Claude Code enables those Messages API features.
+Use a minimal manifest profile plus Anvil index/search bootstrap calls.
+
+Codex can call the same MCP tool. In hosts that expose functions.exec,
+ALL_TOOLS and tools.*, it can already await MCP calls and return only
+text(projectedResult). This session demonstrates discovery by filtering
+ALL_TOOLS; the actual nested calls were approval-blocked. Ordinary nested
+MCP results can remain in the host's execution context without entering the
+model; explicitly printing entire results loses that benefit. That host
+does not execute Elisp locally: call code-run to compose server-local Elisp,
+or compose existing MCP tools in JavaScript and skip the extra interpreter.
+Do not add a required second code layer when the host can already aggregate.
+
+The [[https://github.com/openai/codex/blob/main/codex-rs/core/src/tools/spec_plan.rs][Codex tool planner source]] also distinguishes direct, deferred and
+code-mode tool exposure and strict MCP deferral. Availability and names are
+host/version-dependent; inspect actual exposed tools rather than assuming
+all Codex CLI lanes share this session's APIs. A local shell named codex
+exec is a CLI invocation, not functions.exec's tool orchestration runtime.
+
+Suggested lane brief:
+
+#+begin_example
+Discover the smallest matching Anvil API/skill first. For multi-call reads,
+use anvil-code-run, or this host's native code mode if it can keep results
+local. Aggregate inside the program; return locations, PASS/FAIL/UNKNOWN
+rows, or census counts within 4 KiB, with input hashes and omissions.
+Preserve logs/artifacts under the lane scratch root. Fetch bounded evidence
+only for failures or unresolved questions. Honor nested approvals. Use a
+compact direct tool if cheaper. Never treat a truncated report as complete.
+#+end_example
+
+* Failure reporting and observability
+
+Return stable status codes: parse-error, validation-error, tool-error,
+unsupported-backend, policy-denied, approval-required, stale-api, busy,
+timeout, resource-limit, output-truncated, worker-crash. Include failing
+operation number, safe symbol/location and a short redacted message. Unknown
+or interrupted gate rows are UNKNOWN, never PASS. Regex census records
+invalid patterns, zero-width behavior, errors and unsupported engine paths.
+Partial results carry completeness/processed/total fields. Logs record run
+id, input/API/policy hashes, nested call names, bytes, durations and outcome,
+without raw sensitive arguments by default. Detailed protected logs live
+on disk under the workspace retention policy, retrievable only by a bounded,
+policy-checked artifact reader. Crashed workers cannot leave orphan children.
+
+Track direct/projected/actual bytes and tokenizer counts separately, along
+with cold/warm discovery costs, nested calls, latency and truncation rate.
+Budget instrumentation must not materialize/encode every intermediate
+result merely to estimate its size: use bounded counters where possible.
+
+* Phased plan and acceptance
+
+| Phase | Work | Exit evidence |
+|-------+------+---------------|
+| 1 MVP | Isolated read-only worker, capped run tool, generated API subset/index, explicit workspace files; definition/caller, gate-log and regexp-census skills | Real code-run and direct replay on identical frozen a–c inputs; cold/warm and optimized controls; engine-route census adapter |
+| 2 | All registry wrappers with backend/type coverage; durable local helper catalog and retention; Codex native-host comparison | Every registered tool has a docstring/index entry or unsupported stub; policy parity; skill revision tests |
+| 3 | Brokered writes/network and approval resume; shared skill promotion; Windows backend | No replayed side effects; approval/revocation tests; platform confinement evidence |
+
+Phase 1 acceptance is conjunctive:
+
+- For each a–c, at least 80% fewer *measured request+response tokenizer
+  tokens* than the frozen direct baseline, including program, output and
+  discovery/skill acquisition for the reported cold/warm scenario. Publish
+  optimized direct and Codex-native-host controls even if improvement over
+  those is small or negative. Do not reclassify an estimate as a pass.
+- a: exact definition span and syntactic caller locations match a reader/
+  index oracle; textual candidates and dynamic calls explicitly labeled.
+   b: every suite has PASS/FAIL/UNKNOWN rows and counts matching a separately
+  checked parser, with duplicate summaries, partial logs and absent terminal
+  markers covered. c: per-pattern/per-input/per-API and NeLisp native/fallback
+  route counts equal the trace oracle; retained full census is hash-addressed
+  when the model sees only aggregates. No trace may execute an entire gate.
+- Correctness: no silently dropped rows; truncated output and failed tools
+  remain visible. Test finite/infinite loops, memory exhaustion, oversized
+  output, Unicode boundaries, cyclic values, path escape, denied network,
+  privacy export, stale handles and interrupted/resumed operations.
+- Latency: publish at least five cold/warm runs on the same idle CPU. Warm
+  server processing p95 <= direct processing p95 + 100 ms for a; <= 1.2x
+  direct processing for b/c. Cold worker startup p95 <= 2 s, all MVP runs
+  within 30 s. Separately report model round trips/latency; this replay does
+  not measure them. Failure to meet a target keeps the phase open.
+
+This design requires no new native word. Prefer ordinary Lisp and the
+general compiler; any later native changes must follow the owner's shared
+helper and differential-reference rules.
+
+* Phase 1b: call-minimal redesign
+
+2026-12-18, codemode4。目的は典型的なcoordinator質問を1回（最大2回）で
+回答し、shellのrg/grepによる絞り込みより実使用tokenを減らすこと。
+全ファイル読取を前提にした旧direct値は実用baselineに使わない。
+
+** 9回の内訳と失敗の原因
+
+入力はowner提供cmtrial/A.log（read-only）。A.logには引数と応答本文が
+ないため、そのsession idに一致する保存済みrollout JSONLで補完した。
+9回はfunctions.exec呼出であり、実際のMCPはrun 7回 + search 1回。
+最初の1回はtool metadata探索。この区別を以降のcall数でも明示する。
+以下のbytesは各exec応答のtext block全体のUTF-8長（envelope/escapingを含む）。
+元のprogramと応答はlane-local old-calls.json/call-audit.jsonへ保存した。
+
+| 回 | 要求 | 応答bytes | 次の呼出が必要になった理由 |
+|----+------+-----------+----------------------------|
+| 1 | tool metadata探索 | 1315 | toolを発見してから本処理 |
+| 2 | 既存gate-summary | 559 | 終端件数のみ。失敗名・比較結果なし |
+| 3 | gate skill source:true | 7652 | 実装を調べ、独自parserを作る |
+| 4 | 冒頭とFAIL/UNKNOWN等の行抽出 | 9834 | Lisp printerの省略記号。truncated:falseでも全行ではない |
+| 5 | suite名、FAILED、終端行 | 2247 | bytecode suiteの比較結果が未取得 |
+| 6 | bytecode末尾の探索 | 234 | worker-error、修正方法なし |
+| 7 | splitしたbytecode末尾12行 | 11936 | 巨大keymap行でoutput-truncated |
+| 8 | bytecode行番号/長さ/先頭200字 | 11953 | 再びoutput-truncated |
+| 9 | 全suiteの集計と相違名抽出 | 3228 | 最終回答可能 |
+
+旧laneのtokens used 37,954はtotal input - cached input + output。
+保存記録では253,417 - 217,909 + 2,446 = 37,954。
+総input+outputは255,863で、CLI表示値と混同しない。
+旧shell arm 28,680に対し1.32倍。wire payloadだけの比較では
+会話再送、探索、失敗、応答解釈の費用を捉えられなかった。
+
+** 決定と実装
+
+公開toolはanvil-code-run一つ。skill/handle（definition-callersはsymbolも）
+またはprogramを受け付ける。短いdescriptionに3 skillの用途を列挙し、
+searchを公開一覧から外す。旧search dispatchとprogram APIは互換用に残す。
+GNU/NeLisp workerの共通task関数を、MCPとbin/anvil-skillの両方から呼ぶ。
+シェル入口は同じsnapshot・export grant・bubblewrap/seccomp・資源制限を使用。
+実装を二つ作らず、MCP schema/context費用の差だけを比較できる形にした。
+
+- gate-summary: 全suiteのPASS/FAIL/skipped、終端verdict、失敗名、
+  比較件数、相違名を最初から返す。終端なしはnull/UNKNOWNとし、
+  agreed/parity-failures/standalone-failures/disagreementsをgate件数に換算しない。
+- regexp-census: 全corpus/API/route集計、全体および各groupのunique pattern数。
+  route欠落はunknownであり、native/fallbackの実行証拠にはしない。
+- definition-callers: 定義span、構文的caller位置、textual候補、dynamic unknown。
+- taskのJSONをprincしてLisp print-lengthや循環参照表記を避ける。
+  complete:trueを返すが、外側のstatus/truncatedを必ず優先する。
+  task既定capは16KiB、programは4KiB。巨大結果は依然上限に達し得る。
+- 不正なtask引数は修正方法付きの静的error、worker失敗は秘密を反映しない
+  next guidanceを返す。workerの生stderrや入力をエラーへ展開しない。
+
+** ライブ受入試験と制限
+
+再現runner: benchmarks/doc64/live_minimal.py。
+元harnessのrun.sh/config.json/gates.logを.lane-tmp/codemode4へコピーし、
+aのsourceはspeed-integ2/scripts/nelisp-standalone-build.elのコピーを使用。
+cは既存Phase 1のGNU regexp corpus（749 events, 57 patterns, route未収録）。
+元のharness・入力は変更していない。全試験modelはgpt-6.1-sol/highを明示。
+CPU10/12/13/14を1秒samplingし、idle率99%の14を選択した。
+全helperはulimit -v 8388608、同時heavyは最大2、host /tmp不使用。
+
+同一質問本文を3 armへ渡し、入口指定だけを変える。shell-onlyは自由な
+rg/grep/script、MCPはskill呼出、shell-skillはbin/anvil-skill。
+全armでworkspace-write（lane state作成に必要）、同一cwd/CPU/env。
+MCP toolはrun単位の-c approval_mode=approve。home設定への登録なし。
+各task/armを1回、任意の2 armのtoken差が20%以内なら該当armを再試行。
+JSONLのusageを保存し、CLI相当のuncached tokenに加え総input/cached/outputも記録。
+call数はcommand_execution/mcp_tool_call等の完了item数で、探索も含める。
+
+| task | shell tokens/calls | MCP tokens/calls | shell-skill tokens/calls | 判定 |
+|------+--------------------+------------------+--------------------------+------|
+| a definition/callers | 未取得 | 未取得 | 未取得 | BLOCKED |
+| b gate bundle | 未取得 | 未取得 | 未取得 | BLOCKED |
+| c regexp census | 未取得 | 未取得 | 未取得 | BLOCKED |
+
+実際にcodex execを起動したが、最初はdisabled serverのtransport設定不足
+（runner修正済み）、次にapp-server初期化がread-only filesystemで失敗。
+同じ試験をrequire_escalatedで申請するとapproval request failedで拒否された。
+モデルturnが開始していないため、0 tokens/0 callsを測定値にしない。
+よって50%目標、a非悪化、live 1〜2 call目標はすべて未検証。
+scripted worker成功をlive acceptance成功とは扱わない。
+
+実行再開例（repo root、同じ入力copyがある場合）:
+#+begin_src bash
+ulimit -v 8388608
+python3 benchmarks/doc64/live_minimal.py --out .lane-tmp/codemode4 --cpu 14 \
+  --codex "$(command -v codex)" \
+  > .lane-tmp/codemode4/live-driver.log 2>&1
+#+end_src
+
+** 限定検証
+
+Python supervisor契約15/15、ERT17/17。taskに関して終端欠落のnull、
+失敗名の重複排除、比較結果分離、20を超える全census group、入力検証、
+CLI/MCP同値を確認。実gate bundleの5 suite、3 suite各5943 PASS/1 FAIL/
+161 skipped、残り2 suiteの比較件数と相違名を単発処理で取得した。
+a copyは定義58448–58464、caller58663:13。cは749 events/57 patterns。
+これらは処理正当性の確認でありライブモデルのtoken費用ではない。
+
+新規・変更native wordはゼロ。一般Lisp task関数を共通workerで再利用する。
+NeLispのgate targetを変更していないのでmutation/parity/全integration gateは
+実行しない。laneの変更範囲に対する上記checksのみ。

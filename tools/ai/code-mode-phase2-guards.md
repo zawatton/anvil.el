@@ -1,0 +1,99 @@
+# Guards verified by removal (code-mode/policy.py, tests/test_code_mode_policy.py)
+
+- test_absolute: "rel.startswith('/') or " -> FAILS without guard
+- test_uri: " or '://' in value" -> FAILS without guard
+- test_parent: "p == '..' or " -> FAILS without guard
+- test_home: " or p.startswith('~')" -> FAILS without guard
+- test_nul: " or '\\0' in value" -> FAILS without guard
+- test_unknown_root: ' or name not in roots' -> FAILS without guard
+- test_escaping_symlink: "raise Denied('path leaves the root')" -> FAILS without guard
+- test_secret_names: 'is_secret(p) or ' -> FAILS without guard
+- test_git_directory: " or p.lower() == '.git'" -> FAILS without guard
+- test_bare_repository: "raise Denied('protected file')\n    if not" -> FAILS without guard
+- test_tool_and_argument: ' or not set(args) <= set(rules)' -> FAILS without guard
+- test_bounds: ' or not low <= value <= high' -> FAILS without guard
+- test_revision: "'..' in value\n                    or " -> FAILS without guard
+- test_spec: ' or not set(spec) <= keys' -> FAILS without guard
+# Tool host and git-log (.lane-tmp/s1/guards_host.py reruns all removals)
+- Hostile: synthetic gitdir (+overrides) -> FAILS without guard
+- Confinement: git env overrides -> FAILS without guard
+- Secrets: secret file mask -> FAILS without guard
+- Secrets: secret directory mask -> FAILS without guard
+- Secrets: hard link mask -> FAILS without guard
+- Secrets: symlink target mask -> FAILS without guard
+- Secrets: .git directory mask -> FAILS without guard
+- Hostile (linked): .git link file mask -> FAILS without guard
+- Secrets: host /roots/ path check -> FAILS without guard
+- Layouts: worktree backlink -> FAILS without guard
+- Layouts: symlinked object store refused -> FAILS without guard
+- Layouts: alternates refused -> FAILS without guard
+- Layouts: sha256/reftable refused -> FAILS without guard
+- Layouts: nested repository refused -> FAILS without guard
+- Layouts: scratch/root overlap -> FAILS without guard
+- Layouts: mask limit -> FAILS without guard
+- Layouts: only plain non-secret anvil sources bound -> FAILS without guard
+- Confinement: network namespace -> FAILS without guard
+- Confinement: seccomp socket -> FAILS without guard
+- Confinement: seccomp unshare/mount/ptrace list -> FAILS without guard
+- Confinement: seccomp clone3 ENOSYS -> FAILS without guard
+- Confinement: seccomp CLONE_NEW* bits -> FAILS without guard
+- Confinement: remount-ro / -> FAILS without guard
+- Confinement: roots read-only -> FAILS without guard
+- Confinement: cleared environment (--clearenv and env={} together) -> FAILS without guard
+- Failures: reply size limit -> FAILS without guard
+- Failures: size checked while reading -> FAILS without guard
+- Failures: one-reply protocol -> FAILS without guard
+- Failures: read deadline -> FAILS without guard
+- Failures: non-blocking stdin -> FAILS without guard
+- Failures: namespace teardown (--die-with-parent and pidfd together) -> FAILS without guard
+- ERT anvil-git: no_merges -> FAILS without guard
+- Host: served tool list -> FAILS without guard
+- Host: git root must exist -> FAILS without guard
+- Host: option-like revision -> FAILS without guard
+- Host: spawn deadline -> FAILS without guard
+# Broker layer (tests/test_code_mode_broker.py; .lane-tmp/s1/guards_broker.py reruns all removals)
+- Broker: policy.py in identity hash (Refusals.test_identity_follows_roots_and_policy): "'broker.py','policy.py'," -> FAILS without guard
+- Broker: resolved roots in identity (Refusals.test_identity_follows_roots_and_policy): '+encode(self.roots)).encode()' -> FAILS without guard
+- Broker: root export:true (Refusals.test_denials_are_catchable_and_reported): "if grant.get('export') is not True:" -> FAILS without guard
+- Broker: root apart from state_root (Refusals.test_owner_configuration): 'or real == state_root or real in state_root.parents or state_root in real.parents' -> FAILS without guard
+- Broker: budgets only lower (Refusals.test_owner_configuration): 'min(value, configured.get(name, value))' -> FAILS without guard
+- Broker: budget validation (Refusals.test_owner_configuration): 'if not set(configured) <= set(LIMITS) or' -> FAILS without guard
+- Broker: description cap (Refusals.test_owner_configuration): '[:DESCRIPTION_BYTES]' -> FAILS without guard
+- Broker: absolute root path (Refusals.test_owner_configuration): 'or not os.path.isabs(str(path))' -> FAILS without guard
+- Broker: stale host scratch prune (Refusals.test_owner_configuration): 'shutil.rmtree(target)' -> FAILS without guard
+- Broker: no exported root, no host (Success.test_refusals_start_no_host): 'if not self.roots:' -> FAILS without guard
+- Broker: policy check before host start (Success.test_refusals_start_no_host): 'policy.check(tool, args, self.roots)' -> FAILS without guard
+- Broker: stdin pipe only with roots (Success.test_without_roots): 'stdin=subprocess.PIPE if channel else subprocess.DEVNULL' -> FAILS without guard
+- Broker: wrapper refuses without roots (Success.test_without_roots): '(unless anvil-code--nested (error' -> FAILS without guard
+- Broker: nested keys only when used (Success.test_no_host_without_a_call): 'if channel and channel.calls:' -> FAILS without guard
+- Broker: frame key set (Channel.test_forged_shape): "or set(request) != {'seq', 'tool', 'args'}" -> FAILS without guard
+- Broker: frame seq type (Channel.test_forged_shape): "or type(request['seq']) is not int" -> FAILS without guard
+- Broker: frame newline terminator (Channel.test_forged_shape): "if self.buffer[end] != ord('\\n'):" -> FAILS without guard
+- Broker: frame size limit (Channel.test_oversized): 'or int(digits) > MAX_FRAME' -> FAILS without guard
+- Broker: sequence order (Channel.test_out_of_order): 'if seq != self.calls + 1:' -> FAILS without guard
+- Broker: truncated frame at exit (Channel.test_truncated): 'if self.buffer.startswith(MARKER):' -> FAILS without guard
+- Broker: drain after exit (Channel.test_frames_left_in_the_pipe_after_exit): 'while data:=os.read(' -> FAILS without guard
+- Broker: cap after drain (Channel.test_frames_left_in_the_pipe_after_exit): 'if captured>cap:' -> FAILS without guard
+- Broker: unframed output counted (Channel.test_stdout_without_a_frame): 'captured+=channel.feed(data) if channel else len(data)' -> FAILS without guard
+- Broker: call budget (Budgets.test_call_count): "if self.calls >= self.limits['calls']:" -> FAILS without guard
+- Broker: reply byte budget (Budgets.test_reply_bytes): "min(self.limits['reply_bytes'], self.limits['total_bytes'] - self.total)" -> FAILS without guard
+- Broker: total byte budget (Budgets.test_total_bytes): "min(self.limits['reply_bytes'], self.limits['total_bytes'] - self.total)" -> FAILS without guard
+- Broker: budget status for large reply (Budgets.test_reply_bytes): "'nested-budget' if str(error) == 'tool host reply is too large' else" -> FAILS without guard
+- Broker: host failure is fatal (Host.test_crash): 'raise Fatal(status) from None' -> FAILS without guard
+- Broker: hang reported as timeout (Host.test_hang): "status = ('timeout' if time.monotonic() >= self.deadline else" -> FAILS without guard
+- Broker: host start deadline (Host.test_start_obeys_the_deadline): 'self.host.start(self.deadline)' -> FAILS without guard
+- Broker: host closed after run (Success.test_many_tools_in_a_loop): 'self.host.close()' -> FAILS without guard
+- Broker: host scratch removed (Success.test_many_tools_in_a_loop): 'shutil.rmtree(self.scratch, ignore_errors=True)' -> FAILS without guard
+- Broker: hostile tool name not repeated (Refusals.test_denials_are_catchable_and_reported): "name = tool if tool in policy.TOOLS else 'unknown'" -> FAILS without guard
+- Broker: journal has hashes only (Refusals.test_denials_are_catchable_and_reported): 'args_sha256=hashlib.sha256(raw).hexdigest()' -> FAILS without guard
+- Broker: failed calls counted (Refusals.test_denials_are_catchable_and_reported): 'if not ok:' -> FAILS without guard
+- Broker: nested_error only for the ending call (Refusals.test_uncaught_nested_error_has_a_safe_field): '(when seq' -> FAILS without guard
+- Broker: nested-error record cleared (Refusals.test_uncaught_nested_error_has_a_safe_field): "('result','truncated','nested-error')" -> FAILS without guard
+- Broker: worker socket seccomp (Refusals.test_worker_cannot_reach_the_network_or_a_root): "'vfork','socket','socketpair'" -> FAILS without guard
+- Broker: header rejected early (Channel.test_forged_shape): 'if len(head) >= 8 or (head and not head.isdigit()):' -> FAILS without guard
+- Broker: non-blocking reply write (Channel.test_unread_replies_cannot_block): 'os.set_blocking(proc.stdin.fileno(),False)' -> FAILS without guard
+- Broker: error record not followed (Refusals.test_error_record_is_not_followed): 'if marker.is_file() and not marker.is_symlink():' -> FAILS without guard
+- Broker: sequence committed on send (Refusals.test_a_call_that_never_left_keeps_the_sequence): '(seq (1+ anvil-code--calls)))' -> FAILS without guard
+- Broker: over-long arguments are catchable (Refusals.test_a_call_that_never_left_keeps_the_sequence): '(when (> (string-bytes body) 32768)' -> FAILS without guard
+- Confine: launcher switches when netlink is denied (ledger S1.5, inside a Codex sandbox): 'return NESTED' replaced by 'return DIRECT' -> confinement-unavailable without guard
+- Confine: stop waits for the whole sandbox (StopTest.test_nothing_in_the_sandbox_outlives_stop): 'if init is not None:' -> FAILS without guard

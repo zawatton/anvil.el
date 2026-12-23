@@ -1,0 +1,37 @@
+#+title: Doc 64 Phase 2: live go/no-go, 2026-12-22
+
+*Result: NO-GO.* 60 graded cold runs, five per cell, gpt-6.1-sol high, codex-cli 0.179.0, code frozen at 629e231.
+Raw rows: live-results-2026-12-22.json. Reproduce the table with =live.py report live-results-2026-12-22.json=.
+
+Median total input tokens; uncached input plus output in parentheses.
+
+| task    | shell            | native (direct MCP) | anvil-code-run         | code-run against the better arm |
+|---------+------------------+---------------------+------------------------+---------------------------------|
+| d       | 172,721 (20,465) | 300,977 (39,246)    | invalid, 4 of 5 correct | not comparable                  |
+| e       | 67,749 (9,181)   | 246,991 (26,890)    | 133,555 (13,498)       | +97% (+47%)                     |
+| f       | 71,672 (20,548)  | 437,566 (43,197)    | 473,901 (29,474)       | +561% (+43%)                    |
+| control | 67,369 (17,406)  | 75,014 (14,826)     | 66,080 (7,125)         | -2% (-52%)                      |
+
+Every condition failed: one wrong answer, no task 20% below the better arm, e and f far beyond the 10% limit, and
+median calls of 19, 11, 31 and 5 against a limit of 4. The two token measures agree on e and f.
+
+Owner decision, 2026-12-22: NO-GO. S3 and S4 are cancelled. The code stays as an opt-in experiment.
+
+* Why
+
+- Shell was the stronger baseline. The model needed a median of 8, 3, 4 and 3 shell commands for d, e, f and control.
+- A single call can answer each task (tests/test_doc64_phase2_e2e.py), but the model did not get there directly. It used
+  a median of 9, 5, 15 and 2 program runs for d, e, f and control.
+- Program errors come back only as =worker-error=, with no message. That happened 30 times in 178 calls. The model then
+  spent calls on wrapping code in =condition-case= to see the error. Another 17 calls returned truncated output.
+- It also probed the API, tried git inside the worker, and exceeded the git-log limit of 500 seven times.
+- The wrong answer listed two unchanged functions, anvil-memory--db and anvil-worklog--db, as changed. The run ended
+  with status ok, so the error was in the model's program, not in a failed call.
+
+Against direct MCP calls, code-run used 46% less total input on e, 8% more on f and 12% less on control. So composing
+calls can help where a shell is unavailable. This was not the question the gate asked, and n is five.
+
+* Limits
+
+One model at one effort level, one repository, three analysis tasks and one lookup. Four runs shared the machine at a time, so
+times are indicative only. A smoke run before the freeze led to two changes for fairness, described in commit 629e231.

@@ -205,6 +205,16 @@ Doc 26-29 の既存省トークン層が触れていない消費 — fusion/veri
 | OfficeCLI              | Doc 59 (外部 wrapper、PILOT 通過が gate)  |
 | vibecode-pro-max-kit   | Doc 60 (本体見送り、retry上限+INNOVATE のみ) |
 
+** Code Mode (Doc 64, DRAFT, 2026-12-18)
+
+Compose Anvil tools inside a bounded program; keep intermediate data local,
+discover API definitions on demand, and return compact results. An opt-in
+Linux-only Phase 1 prototype is in code-mode/; later phases are design only.
+
+| # | Doc | Dependencies | Effort | Status |
+|---+-----+--------------+--------+--------|
+| 64 | [[file:64-code-mode.org][Code Mode — bounded programmatic tool calling]] | 28, 34, 62 | Large | DRAFT |
+
 * Status Legend
 
 各 doc 冒頭の =STATUS= に以下のいずれかを記す:

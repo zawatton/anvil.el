@@ -1,10 +1,10 @@
-;;; anvil.el --- An Emacs MCP server — your AI's workbench -*- lexical-binding: t; -*-
+;;; anvil.el --- An MCP server — your AI's workbench -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2025-2026 zawatton
 
 ;; Author: zawatton
 ;; Keywords: comm, tools, ai, mcp
-;; Version: 1.3.0
+;; Version: 1.4.1
 ;; Package-Requires: ((emacs "28.2"))
 ;; URL: https://github.com/zawatton21/anvil.el
 

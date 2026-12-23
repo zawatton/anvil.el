@@ -1,0 +1,45 @@
+[
+  {
+    "name": "anvil-code-run",
+    "description": "One-call summaries. skill: gate-summary (all suite counts, failing names, comparison counts), regexp-census (all corpus/API/route counts and unique patterns), definition-callers (definition spans and call locations; needs symbol). Pass handle. Or pass one Elisp program. No discovery needed. Skills use a fixed 16384-byte reply budget and 30-second deadline; omit output_bytes and deadline. Complete results include complete:true; unknown counts are null and need no follow-up.\nPrograms may call read-only tools on granted roots; paths are \"ROOT:relative\". JSON tools return data, others strings; failures signal errors. (anvil-api-search \"text\") gives docs.\n(anvil-api-file-read :path P [:offset N] [:limit N])\n(anvil-api-file-outline :path P [:format S])\n(anvil-api-code-extract-pattern :path P :spec-json S)\n(anvil-api-sexp-read-file :file P)\n(anvil-api-defs-search :name S [:kind S] [:fuzzy t] [:limit N])\n(anvil-api-defs-references :symbol S [:kind S] [:limit N])\n(anvil-api-git-log :path P [:limit N] [:no_merges t])\n(anvil-api-git-diff-names :path P [:from S] [:to S])\nfile-read text: (plist-get (car (read-from-string R)) :content). Data is alists and vectors: git-log rows have hash, date, author, subject; git-diff-names is a vector of paths; defs-search rows have kind, name, file, line, end-line. List all files: git-diff-names :from \"4b825dc642cb6eb9a060e54bf8d69288fbee4904\" (the empty tree) :to \"HEAD\".",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "type": "string",
+          "enum": [
+            "gate-summary",
+            "regexp-census",
+            "definition-callers"
+          ]
+        },
+        "handle": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string",
+          "maxLength": 32768
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "type": "string",
+          "description": "Hash of this tool API, not a git revision; omit."
+        },
+        "output_bytes": {
+          "type": "integer",
+          "description": "Program only: 512\u201316384 bytes. Ignored for skills; omit."
+        },
+        "deadline": {
+          "type": "integer",
+          "description": "Program only: 1\u201330 seconds. Ignored for skills; omit."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

@@ -26,3 +26,7 @@ AGENTS.md
 .aider*
 .codex/
 .windsurfrules
+
+# Lane-local scratch and measurement output
+.lane-tmp/
+__pycache__/
