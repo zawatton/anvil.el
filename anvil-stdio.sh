@@ -1614,7 +1614,7 @@ sticky_root = bool(root_mode & stat.S_ISVTX) and root_stat.st_uid in {
     os.geteuid(),
 }
 if not stat.S_ISDIR(root_stat.st_mode) or not (private_root or sticky_root):
-    raise SystemExit(73)
+    raise SystemExit(77)
 
 directory_created = False
 descriptor = -1
@@ -1921,7 +1921,8 @@ trap 'anvil_mcp_exit_cleanup' EXIT
 ANVIL_MCP_CLEANUP_READY=1
 
 # Emit a correlated at-most-once error.  Notifications remain silent;
-# malformed input receives a protocol error with id null.
+# malformed input receives a protocol error with id null.  In the stage
+# phase, client status 77 means the temporary root was rejected as unsafe.
 anvil_mcp_synthetic_error() {
 	local request_kind="$1"
 	local request_id="$2"
@@ -1955,7 +1956,13 @@ anvil_mcp_synthetic_error() {
 		case "$phase" in
 		readiness) message="daemon readiness probe failed before dispatch" ;;
 		capture) message="bridge capture setup failed before dispatch" ;;
-		stage) message="large request staging failed before dispatch" ;;
+		stage)
+			if [ "$client_rc" = 77 ]; then
+				message="unsafe temporary directory before dispatch: TMPDIR must be owned by you and not writable by group or others (chmod go-w), or be sticky like /tmp"
+			else
+				message="large request staging failed before dispatch"
+			fi
+			;;
 		*) message="daemon response was ambiguous after one dispatch" ;;
 		esac
 		;;

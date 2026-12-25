@@ -718,6 +718,8 @@ def build_fixture(
     temp_dir = root / "tmp"
     binary_dir.mkdir()
     temp_dir.mkdir()
+    # The bridge rejects a group-writable root, so ignore the ambient umask.
+    temp_dir.chmod(0o700)
 
     paths = {
         "binary": binary_dir,
@@ -2646,6 +2648,86 @@ def run_negative_control(
             raise AssertionError("negative-control process group survived")
 
 
+def run_temp_root_privacy(
+    stdio: Path,
+    bash: str,
+    real_helpers: dict[str, str],
+) -> None:
+    """Reject a group-writable temporary root and accept a sticky one."""
+    for request_id, mode, accepted in ((92, 0o775, False), (93, 0o1777, True)):
+        with tempfile.TemporaryDirectory(prefix="anvil-stdio-temproot-") as raw_root:
+            root = Path(raw_root)
+            request_document = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "test",
+            }
+            if accepted:
+                expected = {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": "sticky-root",
+                }
+            else:
+                expected = synthetic_stage_error(request_id, 77)
+                expected["error"]["message"] = (  # type: ignore[index]
+                    "Bridge synthetic error: "
+                    "unsafe temporary directory before dispatch: TMPDIR must be "
+                    "owned by you and not writable by group or others "
+                    "(chmod go-w), or be sticky like /tmp"
+                )
+            environment, paths = build_fixture(
+                root,
+                real_helpers,
+                [printf_wire(json_bytes(expected))],
+                bash,
+            )
+            paths["temp"].chmod(mode)
+            process = start_bridge(
+                bash,
+                stdio,
+                environment,
+                paths["bridge_stderr"],
+                "--socket=/tmp/anvil-postdispatch-temproot",
+                "--server-id=test",
+            )
+            reader = BinaryReader(
+                process,
+                paths["debug_log"],
+                paths["bridge_stderr"],
+                paths["helper_marker"],
+                paths["dispatch_count"],
+            )
+            try:
+                wait_for_bridge_ready(paths["debug_log"], process)
+                send(process, request_document)
+                if accepted:
+                    wait_for_dispatch_complete(
+                        paths["dispatch_complete"],
+                        process,
+                        paths["dispatch_ack_fifo"],
+                        1,
+                    )
+                read_reply(reader, expected, framed=False)
+                if not accepted:
+                    wait_for_bridge_reap(process)
+                    if process.returncode != 74:
+                        raise AssertionError(
+                            f"unsafe root exit status: {process.returncode}"
+                        )
+                    left = list(paths["temp"].iterdir())
+                    if left:
+                        raise AssertionError(f"unsafe root was written to: {left}")
+                dispatches = read_count(paths["dispatch_count"])
+                if dispatches != int(accepted):
+                    raise AssertionError(
+                        f"temporary root mode {mode:o} dispatched {dispatches} times"
+                    )
+            finally:
+                reader.close()
+                terminate_bridge(process)
+
+
 def run_positive(
     stdio: Path,
     bash: str,
@@ -3586,6 +3668,7 @@ def main() -> int:
 
     run_helper_self_expiry(bash, real_helpers)
     run_negative_control(stdio, bash, real_helpers)
+    run_temp_root_privacy(stdio, bash, real_helpers)
     run_nonfinite_identifier(stdio, bash, real_helpers)
     run_predispatch_freeze(stdio, bash, real_helpers)
     run_guard_loader_owner_death(
