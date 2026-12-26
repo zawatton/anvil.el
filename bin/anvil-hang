@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Sample a running process stack three times and report common frames."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+PROC_ROOT = Path(os.environ.get("ANVIL_PROC_ROOT", "/proc"))
+GDB_FRAME = re.compile(r"^\s*#\d+\s+(?:0x[0-9a-fA-F]+\s+in\s+)?([^\s(]+)")
+PROC_FRAME = re.compile(r"\]\s+([A-Za-z0-9_.<>+-]+)(?:\+|$)")
+
+
+def proc_state(pid: int) -> str:
+    status = (PROC_ROOT / str(pid) / "status").read_text(errors="replace")
+    match = re.search(r"^State:\s+(\S+)", status, re.MULTILINE)
+    return match.group(1) if match else "?"
+
+
+def proc_sample(pid: int) -> list[str]:
+    task_root = PROC_ROOT / str(pid) / "task"
+    threads = sorted(task_root.iterdir(), key=lambda path: int(path.name))
+    frames = []
+    for thread in threads[:8]:
+        stack = thread / "stack"
+        try:
+            content = stack.read_text(errors="replace")
+        except OSError:
+            content = ""
+        for line in content.splitlines():
+            match = PROC_FRAME.search(line)
+            if match:
+                frames.append(f"{thread.name}:{match.group(1)}")
+                if len(frames) >= 16:
+                    return frames
+        if not content.strip():
+            try:
+                wait = (thread / "wchan").read_text(errors="replace").strip()
+            except OSError:
+                wait = ""
+            if wait and wait not in ("0", "-1"):
+                frames.append(f"{thread.name}:{wait}")
+    return frames
+
+
+def gdb_sample(pid: int, timeout: float) -> list[str]:
+    gdb = shutil.which("gdb")
+    if not gdb:
+        raise RuntimeError("gdb is not installed")
+    result = subprocess.run([gdb, "--batch", "--quiet", "-ex", "set pagination off",
+                             "-ex", "thread apply all bt 16", "-p", str(pid)],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            timeout=timeout, check=False)
+    frames = []
+    for line in result.stdout.splitlines():
+        match = GDB_FRAME.match(line)
+        if match:
+            frames.append(match.group(1))
+            if len(frames) >= 16:
+                break
+    if result.returncode != 0 or not frames:
+        raise RuntimeError("gdb attach did not return stack frames")
+    return frames
+
+
+def sample(pid: int, method: str, timeout: float) -> tuple[str, list[str]]:
+    if method in ("auto", "gdb") and shutil.which("gdb"):
+        try:
+            return "gdb", gdb_sample(pid, timeout)
+        except (OSError, subprocess.TimeoutExpired, RuntimeError):
+            if method == "gdb":
+                raise
+    return "proc", proc_sample(pid)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pid", type=int)
+    parser.add_argument("--method", choices=("auto", "gdb", "proc"), default="auto")
+    parser.add_argument("--interval", type=float, default=1.0, help="Seconds between samples (default: 1)")
+    parser.add_argument("--timeout", type=float, default=4.0, help="gdb timeout per sample")
+    args = parser.parse_args()
+    if args.pid <= 0:
+        parser.error("PID must be positive")
+    proc_dir = PROC_ROOT / str(args.pid)
+    if not proc_dir.is_dir():
+        parser.error(f"PID {args.pid} is not running")
+    try:
+        state = proc_state(args.pid)
+        if state.startswith("Z"):
+            parser.error(f"PID {args.pid} is a zombie, not running")
+        samples = []
+        methods = []
+        for index in range(3):
+            used, frames = sample(args.pid, args.method, args.timeout)
+            methods.append(used)
+            samples.append(frames)
+            if index < 2:
+                time.sleep(max(0, args.interval))
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        parser.error(str(exc))
+    first = samples[0]
+    common = [frame for frame in first if all(frame in other for other in samples[1:])]
+    out = [f"PID {args.pid} state={state}; samples=3; source={','.join(dict.fromkeys(methods))}"]
+    for index, frames in enumerate(samples, 1):
+        visible = [frame[:70] for frame in frames[:5]]
+        out.append(f"sample {index}: " + (" -> ".join(visible) if visible else "no readable frames"))
+        if len(frames) > len(visible):
+            out.append(f"  {len(frames) - len(visible)} frame(s) omitted")
+    out.append("common top frames: " + (" -> ".join(frame[:70] for frame in common[:5]) if common else "none"))
+    report = "\n".join(out)
+    if len(report) > 1800:
+        report = report[:1650].rsplit("\n", 1)[0] + "\nremaining frame detail omitted"
+    print(report)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
