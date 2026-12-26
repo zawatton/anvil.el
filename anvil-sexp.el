@@ -1260,16 +1260,72 @@ NEW-FORM may reference positional arguments via %1 %2 etc.  See
        (setq-local parse-sexp-ignore-comments t)
        ,@body)))
 
+(defun anvil-sexp--nested-file (file name)
+  "Return FILE, or when it is a directory the one .el file below it defining NAME."
+  (if (not (file-directory-p file)) file
+    (let ((re (format "(\\(?:cl-\\)?def[a-z-]+[ \t]+'?%s\\_>" (regexp-quote name)))
+          (found nil))
+      (dolist (f (directory-files-recursively
+                  file "\\`[^.].*\\.el\\'" nil
+                  (lambda (d) (not (member (file-name-nondirectory d)
+                                           '(".git" "target" "node_modules"))))))
+        (with-temp-buffer
+          (insert-file-contents f)
+          (when (with-syntax-table emacs-lisp-mode-syntax-table
+                  (and (re-search-forward re nil t)
+                       (ignore-errors (anvil-sexp--nested-bounds name))))
+            (push f found))))
+      (cond ((null found) (error "No definition of %s below %s" name file))
+            ((cdr found) (error "%s is defined in %d files: %s" name (length found)
+                                (string-join (sort found #'string<) " ")))
+            (t (car found))))))
+
+(defun anvil-sexp--tool-nested-check (file)
+  "Name the definitions of FILE whose parentheses don't fit their indentation.
+
+MCP Parameters:
+  file - Absolute path of the .el file."
+  (anvil-server-with-error-handling
+   (anvil-sexp--with-nested-file file
+     (let ((defs nil) (bad nil))
+       (goto-char (point-min))
+       (while (re-search-forward "^\\([ \t]*\\)(\\(?:cl-\\)?def[a-z]+[ \t]+\\([^ \t\n()]+\\)" nil t)
+         (let ((start (match-end 1)) (name (match-string 2)))
+           (unless (nth 8 (save-excursion (syntax-ppss start)))
+             (push (list start (save-excursion (goto-char start) (current-column)) name) defs))))
+       (setq defs (nreverse defs))
+       (while defs
+         (pcase-let* ((`(,start ,column ,name) (car defs))
+                      (next (seq-find (lambda (d) (<= (nth 1 d) column)) (cdr defs)))
+                      (end (ignore-errors (scan-sexps start 1))))
+           (when (or (null end) (and next (> end (car next))))
+             (push (format "%d: %s does not end before %s" (line-number-at-pos start) name
+                           (if next (nth 2 next) "the end of the file"))
+                   bad)))
+         (setq defs (cdr defs)))
+       (let ((whole (condition-case nil
+                        (progn (goto-char (point-min))
+                               (while (progn (forward-comment (point-max)) (not (eobp)))
+                                 (goto-char (scan-sexps (point) 1)))
+                               t)
+                      (error nil))))
+         (cond ((and whole (null bad)) "balanced")
+               ((null bad) "unbalanced, but no definition looks wrong")
+               (t (concat (if whole "balanced as a whole; unusual indentation or a misplaced parenthesis:\n"
+                            "unbalanced:\n")
+                          (string-join (seq-take (nreverse bad) 10) "\n")))))))))
+
 (defun anvil-sexp--tool-nested-read (file name)
   "Return the definition of NAME in FILE, also inside a quoted native unit.
 
 MCP Parameters:
-  file - Absolute path of the .el file.
+  file - Absolute path of the .el file, or of a directory to search.
   name - Name of the function, macro or variable."
   (anvil-server-with-error-handling
+   (setq file (anvil-sexp--nested-file file name))
    (anvil-sexp--with-nested-file file
      (let ((b (anvil-sexp--nested-bounds name)))
-       (format "%s:%d-%d\n%s" (file-name-nondirectory file) (line-number-at-pos (car b)) (line-number-at-pos (cdr b))
+       (format "%s:%d-%d\n%s" file (line-number-at-pos (car b)) (line-number-at-pos (cdr b))
                (buffer-substring-no-properties (car b) (cdr b)))))))
 
 (defun anvil-sexp--tool-nested-replace (file name new_form)
@@ -1414,7 +1470,19 @@ default; apply=t writes.")
    :description
    "Read one definition by name at any depth of FILE, also inside quoted
 data such as a code generator's (seq (defun ...) ...), which the top-level
-sexp-* and defs-* tools cannot see.  Returns FILE:START-END and the text.")
+sexp-* tools cannot see.  FILE may be a directory: its .el files are
+searched.  Returns FILE:START-END and the text.")
+
+  (anvil-server-register-tool
+   (anvil-server-encode-handler #'anvil-sexp--tool-nested-check)
+   :id "nested-parens-check"
+   :intent '(code-extract structure)
+   :layer 'core
+   :server-id anvil-sexp--server-id
+   :read-only t
+   :description
+   "Name the definitions of FILE, at any depth, whose closing parenthesis
+lies beyond the next definition of the same indentation.")
 
   (anvil-server-register-tool
    (anvil-server-encode-handler #'anvil-sexp--tool-nested-replace)
@@ -1437,7 +1505,8 @@ Refuses unbalanced text, an unknown name and a name defined twice."))
                 "sexp-rename-symbol"
                 "sexp-replace-call"
                 "nested-defun-read"
-                "nested-defun-replace"))
+                "nested-defun-replace"
+                "nested-parens-check"))
     (anvil-server-unregister-tool id anvil-sexp--server-id)))
 
 ;;;###autoload

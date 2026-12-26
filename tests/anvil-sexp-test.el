@@ -1034,5 +1034,21 @@ window."
                        (string-replace "(defun a (x)\n      (list x \"(\" ?\\())"
                                        "(defun a () ; \u03bc\n      1)" before)))))))
 
+(ert-deftest anvil-sexp-test-nested-directory-and-check ()
+  (let ((dir (make-temp-file "anvil-nested" t)))
+    (unwind-protect
+        (let ((a (expand-file-name "a.el" dir)) (b (expand-file-name "b.el" dir)))
+          (write-region "(progn\n  (defun one () 1)\n  (defun both () 1))\n" nil a nil 'silent)
+          (write-region "(progn\n  (defun two () (list 1)\n  (defun both () 1)\n  (defun last () 1)))\n"
+                        nil b nil 'silent)
+          (should (string-prefix-p (concat a ":2-2\n(defun one")
+                                   (anvil-sexp--tool-nested-read dir "one")))
+          (should-error (anvil-sexp--tool-nested-read dir "both"))
+          (should-error (anvil-sexp--tool-nested-read dir "none"))
+          (should (equal (anvil-sexp--tool-nested-check a) "balanced"))
+          (should (equal (anvil-sexp--tool-nested-check b)
+                         "unbalanced:\n2: two does not end before both")))
+      (delete-directory dir t))))
+
 (provide 'anvil-sexp-test)
 ;;; anvil-sexp-test.el ends here
