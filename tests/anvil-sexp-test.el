@@ -1047,7 +1047,7 @@ window."
           (should-error (anvil-sexp--tool-nested-read dir "none"))
           (should (equal (anvil-sexp--tool-nested-check a) "balanced"))
           (should (equal (anvil-sexp--tool-nested-check b)
-                         "unbalanced:\n2: two does not end before both")))
+                         "balanced as a whole; unusual indentation or a misplaced parenthesis:\n2: two does not end before both")))
       (delete-directory dir t))))
 
 (provide 'anvil-sexp-test)
