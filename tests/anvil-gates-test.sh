@@ -11,4 +11,10 @@ printf 'BAD old\nBAD old\n' > f; o=$($G -b HEAD "$CHECK"); is "a second copy is 
 $G "$CHECK" >/dev/null; is "without -b" $? 1
 $G -b nosuch "$CHECK" >/dev/null 2>&1; is "unknown ref" $? 2
 printf 'fine\n' > f; $G -b HEAD "$CHECK" >/dev/null; is "pass" $? 0
+mkdir -p src tests; printf 'one\n' > src/input.el; git add src/input.el; git commit -qm inputs
+printf 'two\n' > src/input.el
+printf '{"src/*.el":"printf selected","tests/*.el":"false"}\n' > checks.json
+o=$($G --since HEAD --table checks.json --json 'printf selected' false); rc=$?
+is "since json rc" "$rc" 0
+case "$o" in *'"ran":1'*'"skipped":1'*'"status":"PASS"'*) echo 'ok since selects changed inputs' ;; *) echo "FAIL since json: $o"; bad=1 ;; esac
 exit $bad
