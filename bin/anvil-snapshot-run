@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""anvil-snapshot-run SOURCE DEST -- COMMAND
+Copy a worktree with copy-on-write when available, run COMMAND there, and report products."""
+import argparse, os, shlex, shutil, subprocess, sys, tempfile
+argv = sys.argv[1:]
+if '--' in argv:
+    i = argv.index('--'); command, argv = argv[i + 1:], argv[:i]
+else: command = []
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('source'); p.add_argument('dest'); p.add_argument('--product', action='append', default=[])
+p.add_argument('--timeout', type=float, default=1800); a = p.parse_args(argv)
+if not command: p.error('COMMAND is required after --')
+src, dst = os.path.realpath(a.source), os.path.abspath(a.dest)
+if not os.path.isdir(src): sys.exit('anvil-snapshot-run: SOURCE is not a directory')
+if os.path.exists(dst): sys.exit('anvil-snapshot-run: DEST already exists')
+if os.path.commonpath((src, dst)) == src: sys.exit('anvil-snapshot-run: DEST must be outside SOURCE')
+try:
+    copied = subprocess.run(['cp', '-a', '--reflink=auto', src, dst],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if copied.returncode: raise OSError(copied.stderr.decode('utf-8', 'replace')[-300:])
+except OSError as e: shutil.rmtree(dst, ignore_errors=True); sys.exit(f'anvil-snapshot-run: copy failed: {e}')
+log = os.path.join(tempfile.gettempdir(), 'anvil-snapshot-run.log')
+try:
+    with open(log, 'wb') as f:
+        r = subprocess.run(shlex.join(command), shell=True, cwd=dst, stdout=f,
+                           stderr=subprocess.STDOUT, timeout=a.timeout)
+except subprocess.TimeoutExpired:
+    print(f'anvil-snapshot-run: TIMEOUT; log {log}')
+    r = None
+if r is None: rc = 124
+else: rc = r.returncode
+print(f'anvil-snapshot-run: {"PASS" if rc == 0 else "FAIL"} (exit {rc}); snapshot {dst}; log {log}')
+for product in a.product:
+    path = os.path.join(dst, product)
+    print(f'product: {path} ("{"ready" if os.path.exists(path) else "missing"}")')
+sys.exit(0 if rc == 0 else 1)
