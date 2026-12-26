@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""anvil-affected REF TEST-GLOB... rank tests using changed definitions directly or through one caller."""
+import fnmatch, glob, os, re, subprocess, sys
+if len(sys.argv) < 3: sys.exit('usage: anvil-affected REF TEST-GLOB...')
+ref, globs = sys.argv[1], sys.argv[2:]
+def git(*args):
+    r = subprocess.run(['git', *args], capture_output=True, text=True)
+    if r.returncode: sys.exit('anvil-affected: git command failed')
+    return r.stdout
+root = git('rev-parse', '--show-toplevel').strip(); os.chdir(root)
+if not git('rev-parse', '--verify', '-q', ref + '^{commit}').strip(): sys.exit(f'anvil-affected: unknown ref {ref}')
+changed = git('diff', '--name-only', ref, '--').splitlines()
+changed += git('ls-files', '--others', '--exclude-standard').splitlines()
+def defs(text):
+    found = {}
+    # Definition starts are enough to bound the source by the next top-level definition.
+    starts = list(re.finditer(r'(?m)^\s*\((?:cl-)?def(?:un|macro|subst|var|const|custom|generic|alias)\s+([\w-]+)', text))
+    for i, m in enumerate(starts):
+        end = starts[i+1].start() if i + 1 < len(starts) else len(text)
+        found[m.group(1)] = text[m.start():end]
+    return found
+changed_defs = set()
+for path in changed:
+    if not path.endswith('.el'): continue
+    before = git('show', f'{ref}:{path}') if path in git('ls-tree', '-r', '--name-only', ref).splitlines() else ''
+    after = open(path, errors='replace').read() if os.path.isfile(path) else ''
+    old, new = defs(before), defs(after)
+    changed_defs.update(n for n in old.keys() | new.keys() if old.get(n) != new.get(n))
+if not changed_defs:
+    print('anvil-affected: no changed definitions'); sys.exit(0)
+files = git('ls-files', '*.el').splitlines()
+files += [p for p in changed if p.endswith('.el') and os.path.isfile(p) and p not in files]
+files = [p for p in files if not p.startswith('vendor/') and os.path.isfile(p)]
+sources = {p: open(p, errors='replace').read() for p in files}
+owners = {}
+for path, text in sources.items():
+    for name, body in defs(text).items(): owners[name] = (path, body)
+call = lambda text, names: {n for n in names if re.search(r'\(' + re.escape(n) + r'(?=[\s)])', text)}
+callers = {name: {n for n, (_, body) in owners.items() if n != name and name in call(body, {name})}
+           for name in changed_defs}
+test_files = set()
+for pattern in globs:
+    test_files.update(p for p in files if fnmatch.fnmatch(p, pattern))
+    test_files.update(os.path.relpath(p, root) for p in glob.glob(pattern, recursive=True) if os.path.isfile(p))
+ranked = []
+for path in sorted(test_files):
+    text = sources.get(path)
+    if text is None:
+        try: text = open(path, errors='replace').read()
+        except OSError: continue
+    direct = call(text, changed_defs)
+    indirect = call(text, set().union(*callers.values()) if callers else set()) - direct
+    if direct or indirect: ranked.append((len(direct), len(indirect), path, sorted(direct), sorted(indirect)))
+ranked.sort(key=lambda x: (-x[0], -x[1], x[2]))
+print(f'anvil-affected: {len(changed_defs)} changed definitions; {len(ranked)} affected test files')
+shown = 0; printed = 0
+for direct, indirect, path, names, via in ranked:
+    detail = ','.join(names[:5]) + (f' via {",".join(via[:5])}' if via else '')
+    line = f'{direct + indirect:3d}  {path}  [direct {direct}, through caller {indirect}: {detail}]'
+    if shown + len(line) + 1 > 1700: break
+    print(line); shown += len(line) + 1; printed += 1
+omitted = len(ranked) - printed
+if omitted: print(f'[{omitted} test rows omitted]')
