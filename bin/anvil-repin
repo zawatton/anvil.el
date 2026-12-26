@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""anvil-repin FILE PIN --pattern REGEX --reason TEXT --ledger FILE -- COMMAND
+Read expected/found values from COMMAND, update one named pin, and log why."""
+import argparse, os, re, shlex, subprocess, sys, tempfile
+argv = sys.argv[1:]
+if '--' in argv:
+    split = argv.index('--'); command, argv = argv[split + 1:], argv[:split]
+else: command = []
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('file'); p.add_argument('pin'); p.add_argument('--pattern', required=True)
+p.add_argument('--reason', required=True); p.add_argument('--ledger', required=True)
+p.add_argument('--timeout', type=float, default=300)
+a = p.parse_args(argv)
+if not a.reason.strip(): p.error('--reason must not be empty')
+if not command: p.error('COMMAND is required after --')
+try: rx = re.compile(a.pattern)
+except re.error as e: p.error(f'invalid --pattern: {e}')
+if not {'expected', 'found'} <= set(rx.groupindex):
+    p.error('--pattern needs named expected and found groups')
+try: r = subprocess.run(shlex.join(command), shell=True, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, timeout=a.timeout)
+except subprocess.TimeoutExpired: sys.exit('anvil-repin: check timed out')
+if r.returncode: sys.exit(f'anvil-repin: check exited {r.returncode}')
+m = rx.search(r.stdout.decode('utf-8', 'replace'))
+if not m: sys.exit('anvil-repin: expected/found pattern not found')
+expected, found = m.group('expected'), m.group('found')
+if not expected or not found: sys.exit('anvil-repin: expected and found must be nonempty')
+try: raw = open(a.file, 'rb').read()
+except OSError as e: sys.exit(f'anvil-repin: {e}')
+needle = expected.encode(); lines = raw.splitlines(keepends=True)
+named = [i for i, line in enumerate(lines) if a.pin.encode() in line]
+hits = [i for i in named if lines[i].count(needle)]
+if len(named) != 1 or len(hits) != 1 or lines[hits[0]].count(needle) != 1:
+    sys.exit('anvil-repin: named pin is missing or would change more than one value')
+updated = b''.join(lines[:hits[0]]) + lines[hits[0]].replace(needle, found.encode(), 1) + b''.join(lines[hits[0]+1:])
+if updated == raw: sys.exit('anvil-repin: pin is already current')
+if os.path.abspath(a.file) == os.path.abspath(a.ledger):
+    sys.exit('anvil-repin: pin file and ledger must differ')
+directory = os.path.dirname(os.path.abspath(a.file))
+fd, tmp = tempfile.mkstemp(prefix='.anvil-repin-', dir=directory)
+try:
+    with os.fdopen(fd, 'wb') as f: f.write(updated)
+    os.replace(tmp, a.file)
+finally:
+    if os.path.exists(tmp): os.unlink(tmp)
+with open(a.ledger, 'a', encoding='utf-8') as f:
+    f.write(f'{a.pin}: {expected} -> {found}: {a.reason.strip()}\n')
+print(f'anvil-repin: updated {a.pin}; ledger appended')
