@@ -1234,6 +1234,71 @@ NEW-FORM may reference positional arguments via %1 %2 etc.  See
 
 ;;;; --- module lifecycle ---------------------------------------------------
 
+;;;; --- nested definitions -------------------------------------------------
+
+;; Code generators keep whole programs as quoted data, e.g. one `defconst'
+;; whose value is (seq (defun a ...) (defun b ...)).  The top-level tools see
+;; a single form there; these two find a definition at any depth, by text.
+
+(defun anvil-sexp--nested-bounds (name)
+  "Bounds of the only (defun NAME ...) in this buffer, at any depth."
+  (let ((re (format "^[ \t]*\\((\\(?:defun\\|defmacro\\|defsubst\\|defconst\\|defvar\\) %s\\)\\_>" (regexp-quote name))) found)
+    (goto-char (point-min))
+    (while (re-search-forward re nil t)
+      (let ((s (match-beginning 1)))
+        (unless (nth 8 (save-excursion (syntax-ppss s)))
+          (push (cons s (scan-sexps s 1)) found))))
+    (cond ((null found) (error "No definition of %s in this file" name))
+          ((cdr found) (error "%d definitions of %s in this file" (length found) name))
+          (t (car found)))))
+
+(defmacro anvil-sexp--with-nested-file (file &rest body)
+  (declare (indent 1))
+  `(with-temp-buffer
+     (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents ,file))
+     (with-syntax-table emacs-lisp-mode-syntax-table
+       (setq-local parse-sexp-ignore-comments t)
+       ,@body)))
+
+(defun anvil-sexp--tool-nested-read (file name)
+  "Return the definition of NAME in FILE, also inside a quoted native unit.
+
+MCP Parameters:
+  file - Absolute path of the .el file.
+  name - Name of the function, macro or variable."
+  (anvil-server-with-error-handling
+   (anvil-sexp--with-nested-file file
+     (let ((b (anvil-sexp--nested-bounds name)))
+       (format "%s:%d-%d\n%s" (file-name-nondirectory file) (line-number-at-pos (car b)) (line-number-at-pos (cdr b))
+               (buffer-substring-no-properties (car b) (cdr b)))))))
+
+(defun anvil-sexp--tool-nested-replace (file name new_form)
+  "Replace the definition of NAME in FILE by NEW_FORM and write FILE.
+
+MCP Parameters:
+  file     - Absolute path of the .el file.
+  name     - Name of the function, macro or variable to replace.
+  new_form - Source text: one or more complete forms, comments allowed."
+  (anvil-server-with-error-handling
+   (with-temp-buffer
+     (insert new_form)
+     (goto-char (point-min))
+     (let ((n 0))
+       (condition-case nil (while t (read (current-buffer)) (setq n (1+ n)))
+         (end-of-file
+          (with-syntax-table emacs-lisp-mode-syntax-table
+            (unless (zerop (car (syntax-ppss (point-max)))) (error "new_form has unbalanced parentheses")))))
+       (when (zerop n) (error "new_form holds no form"))))
+   (anvil-sexp--with-nested-file file
+     (let* ((b (anvil-sexp--nested-bounds name)) (line (line-number-at-pos (car b)))
+            (old (count-lines (car b) (cdr b))) (coding-system-for-write 'utf-8-unix))
+       (goto-char (car b))
+       (delete-region (car b) (cdr b))
+       (insert (string-trim new_form))
+       (let ((new (count-lines (car b) (point))))
+         (write-region nil nil file nil 'silent)
+         (format "replaced %s at line %d: %d lines, now %d" name line old new))))))
+
 (defun anvil-sexp--register-tools ()
   "Register sexp-* MCP tools under `anvil-sexp--server-id'."
   (anvil-server-register-tool
@@ -1337,7 +1402,29 @@ list of files.  Preview by default; apply=t writes.
    "Replace every (FN_NAME ARGS...) call with NEW_FORM template
 across SCOPE.  NEW_FORM may reference arguments via positional
 slots %1 %2 etc.  Strings and comments are skipped.  Preview by
-default; apply=t writes."))
+default; apply=t writes.")
+
+  (anvil-server-register-tool
+   (anvil-server-encode-handler #'anvil-sexp--tool-nested-read)
+   :id "nested-defun-read"
+   :intent '(code-extract structure)
+   :layer 'core
+   :server-id anvil-sexp--server-id
+   :read-only t
+   :description
+   "Read one definition by name at any depth of FILE, also inside quoted
+data such as a code generator's (seq (defun ...) ...), which the top-level
+sexp-* and defs-* tools cannot see.  Returns FILE:START-END and the text.")
+
+  (anvil-server-register-tool
+   (anvil-server-encode-handler #'anvil-sexp--tool-nested-replace)
+   :id "nested-defun-replace"
+   :intent '(code-bulk-edit)
+   :layer 'core
+   :server-id anvil-sexp--server-id
+   :description
+   "Replace one definition by name at any depth of FILE and write FILE.
+Refuses unbalanced text, an unknown name and a name defined twice."))
 
 (defun anvil-sexp--unregister-tools ()
   "Remove every sexp-* MCP tool from the shared server."
@@ -1348,7 +1435,9 @@ default; apply=t writes."))
                 "sexp-replace-defun"
                 "sexp-wrap-form"
                 "sexp-rename-symbol"
-                "sexp-replace-call"))
+                "sexp-replace-call"
+                "nested-defun-read"
+                "nested-defun-replace"))
     (anvil-server-unregister-tool id anvil-sexp--server-id)))
 
 ;;;###autoload

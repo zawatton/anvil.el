@@ -1006,5 +1006,33 @@ window."
         (when (file-exists-p elc) (delete-file elc))))))
 
 
+;;;; --- nested definitions -------------------------------------------------
+
+(defmacro anvil-sexp-test--with-nested (var &rest body)
+  (declare (indent 1))
+  `(let ((,var (make-temp-file "anvil-nested" nil ".el"
+                               ";; (defun a () 0)\n(defconst unit\n  '(seq\n    ;; first \u03bb\n    (defun a (x)\n      (list x \"(\" ?\\())\n    (defun a-b () 2)\n    (defun twice () 1)\n    (defun twice () 2)))\n")))
+     (unwind-protect (progn ,@body) (delete-file ,var))))
+
+(ert-deftest anvil-sexp-test-nested-read ()
+  (anvil-sexp-test--with-nested f
+    (should (string-suffix-p ":5-6\n(defun a (x)\n      (list x \"(\" ?\\())"
+                             (anvil-sexp--tool-nested-read f "a")))
+    (should-error (anvil-sexp--tool-nested-read f "none"))
+    (should-error (anvil-sexp--tool-nested-read f "twice"))))
+
+(ert-deftest anvil-sexp-test-nested-replace ()
+  (anvil-sexp-test--with-nested f
+    (let ((text (lambda () (with-temp-buffer (insert-file-contents f) (buffer-string)))))
+      (let ((before (funcall text)))
+        (should-error (anvil-sexp--tool-nested-replace f "a" "(defun a ("))
+        (should-error (anvil-sexp--tool-nested-replace f "a" "(defun a ()))"))
+        (should-error (anvil-sexp--tool-nested-replace f "a" "  "))
+        (should (equal (funcall text) before))
+        (anvil-sexp--tool-nested-replace f "a" "(defun a () ; \u03bc\n      1)")
+        (should (equal (funcall text)
+                       (string-replace "(defun a (x)\n      (list x \"(\" ?\\())"
+                                       "(defun a () ; \u03bc\n      1)" before)))))))
+
 (provide 'anvil-sexp-test)
 ;;; anvil-sexp-test.el ends here
