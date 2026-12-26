@@ -215,9 +215,9 @@
             (should (= 1 (length failed)))
             (should (equal "anvil-tools-distilled-fail"
                            (plist-get entry :name)))
-            (should (string-match-p "ert-test-failed"
-                                    (plist-get entry :error)))
-            (should (<= (length (plist-get res :first-backtrace)) 600))
+            (should (string-match-p ":form (= 1 2) :value nil"
+                                    (plist-get entry :first-difference)))
+            (should-not (plist-member res :first-backtrace))
             (should (< (length out) 2500))))
       (ignore-errors (delete-directory dir t)))))
 
@@ -552,3 +552,79 @@ subprocess's direct DB open path."
       (ignore-errors (delete-file tmp)))))
 
 ;;; anvil-new-tools-test.el ends here
+
+(ert-deftest anvil-tools-test-ert-run-distilled-skip-reasons ()
+  "Return skipped test names and their ERT reasons."
+  (let* ((dir (make-temp-file "anvil-ert-skip-reason-" t))
+         (file (expand-file-name "skip-test.el" dir)))
+    (unwind-protect
+        (progn
+          (anvil-new-tools-test--write-ert-suite
+           file "(ert-deftest skip-reason-test () (ert-skip \"needs a device\"))\n")
+          (let* ((out (anvil-elisp--ert-run-distilled
+                       (list file) (list dir) dir nil 15 nil))
+                 (res (anvil-new-tools-test--read-plist out))
+                 (skip (car (plist-get res :skipped-tests))))
+            (should (= 1 (plist-get res :skipped)))
+            (should (eq 'skip-reason-test (plist-get skip :name)))
+            (should (equal "needs a device" (plist-get skip :reason)))))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest anvil-tools-test-ert-run-distilled-per-file-processes ()
+  "Run colliding test names in isolated per-file Emacs processes."
+  (let* ((dir (make-temp-file "anvil-ert-per-file-" t))
+         (a (expand-file-name "a-test.el" dir))
+         (b (expand-file-name "b-test.el" dir)))
+    (unwind-protect
+        (progn
+          (anvil-new-tools-test--write-ert-suite
+           a "(ert-deftest same-name () (should t))\n")
+          (anvil-new-tools-test--write-ert-suite
+           b "(ert-deftest same-name () (should t))\n")
+          (let* ((out (anvil-elisp--ert-run-distilled
+                       (list a b) (list dir) dir nil 15 nil nil t))
+                 (res (anvil-new-tools-test--read-plist out)))
+            (should (= 2 (plist-get res :ran)))
+            (should (= 2 (length (plist-get res :file-results))))
+            (should (= 0 (plist-get res :unexpected)))))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest anvil-tools-test-ert-run-distilled-per-file-timeout ()
+  "Apply a separate timeout to every isolated file process."
+  (let* ((dir (make-temp-file "anvil-ert-per-file-timeout-" t))
+         (slow (expand-file-name "slow-test.el" dir))
+         (quick (expand-file-name "quick-test.el" dir)))
+    (unwind-protect
+        (progn
+          (anvil-new-tools-test--write-ert-suite
+           slow "(ert-deftest slow-file-test () (sleep-for 3) (should t))\n")
+          (anvil-new-tools-test--write-ert-suite
+           quick "(ert-deftest quick-file-test () (should t))\n")
+          (let* ((out (anvil-elisp--ert-run-distilled
+                       (list slow quick) (list dir) dir nil 10 nil 1 nil))
+                 (res (anvil-new-tools-test--read-plist out))
+                 (results (plist-get res :file-results)))
+            (should (= 124 (plist-get res :exit-code)))
+            (should (= 1 (plist-get res :ran)))
+            (should (= 124 (plist-get (car results) :exit-code)))
+            (should (= 0 (plist-get (cadr results) :exit-code)))))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest anvil-tools-test-ert-run-distilled-bounds-skip-list ()
+  "Bound skip details and report how many were omitted."
+  (let* ((dir (make-temp-file "anvil-ert-skip-cap-" t))
+         (file (expand-file-name "skip-test.el" dir)))
+    (unwind-protect
+        (progn
+          (anvil-new-tools-test--write-ert-suite
+           file
+           (mapconcat (lambda (i)
+                        (format "(ert-deftest skipped-%d () (ert-skip %S))" i (format "reason-%d" i)))
+                      (number-sequence 1 12) "\n"))
+          (let* ((out (anvil-elisp--ert-run-distilled
+                       (list file) (list dir) dir nil 15 nil))
+                 (res (anvil-new-tools-test--read-plist out)))
+            (should (<= (length out) 1800))
+            (should (= 12 (plist-get res :skipped)))
+            (should (= 9 (plist-get res :omitted-skips)))))
+      (ignore-errors (delete-directory dir t)))))

@@ -864,24 +864,24 @@ string holding a JSON array, or several lines, gives several items."
     (expand-file-name path root)))
 
 (defun anvil-elisp--ert-distilled-command (files load-path-dirs selector)
-  "Build an `emacs --batch -Q' command for FILES, LOAD-PATH-DIRS, and SELECTOR."
+  "Build an `emacs --batch -Q' command for FILES and record skip reasons."
   (let* ((emacs-bin
           (if (and (stringp invocation-name)
                    (stringp invocation-directory))
               (expand-file-name invocation-name invocation-directory)
             invocation-name))
+         (selector-form (if selector (read selector) t))
+         (runner
+          (format
+           "(let* ((stats (ert-run-tests-batch %S)) (tests (ert--stats-tests stats)) (results (ert--stats-test-results stats)) (rows nil)) (dotimes (i (length results)) (let* ((result (aref results i)) (test (aref tests i))) (when (eq (type-of result) 'ert-test-skipped) (let ((condition (ert-test-result-with-condition-condition result))) (push (list (ert-test-name test) (format \"%%s\" (or (cadr condition) \"skipped\"))) rows))))) (princ \"\\nANVIL-ERT-SKIPS:\") (prin1 (nreverse rows)) (princ \"\\n\") (kill-emacs (if (> (ert-stats-completed-unexpected stats) 0) 1 0)))"
+           selector-form))
          (command (list emacs-bin "--batch" "-Q")))
     (dolist (dir load-path-dirs)
       (setq command (append command (list "-L" dir))))
     (setq command (append command (list "-l" "ert")))
     (dolist (file files)
       (setq command (append command (list "-l" file))))
-    (if selector
-        (append command
-                (list "--eval"
-                      (format "(ert-run-tests-batch-and-exit %S)"
-                              (read selector))))
-      (append command (list "-f" "ert-run-tests-batch-and-exit")))))
+    (append command (list "--eval" runner))))
 
 (defun anvil-elisp--process-shell-command (argv log-path)
   "Return a shell command string that runs ARGV and writes to LOG-PATH."
@@ -924,38 +924,46 @@ When FROM-START is non-nil, keep the head; otherwise keep the tail."
           :skipped (string-to-number (or (match-string 3 output) "0"))
           :duration-sec (string-to-number (match-string 4 output)))))
 
+(defun anvil-elisp--ert-distilled-first-difference (condition)
+  "Return the first bounded ERT :form / :value fragment from CONDITION."
+  (let ((start (and (stringp condition) (string-match ":form " condition))))
+    (if start
+        (anvil-elisp--truncate-tail
+         (string-trim (substring condition start)) 320 t)
+      (anvil-elisp--truncate-tail (or condition "failure") 320 t))))
+
+(defun anvil-elisp--ert-distilled-parse-skips (output)
+  "Return bounded skip names and reasons from the runner marker in OUTPUT."
+  (let ((pos (and (stringp output)
+                  (string-match "^ANVIL-ERT-SKIPS:\\(.*\\)$" output))))
+    (when pos
+      (condition-case nil
+          (let ((rows (car (read-from-string (match-string 1 output)))))
+            (mapcar (lambda (row)
+                      (list :name (car row)
+                            :reason
+                            (anvil-elisp--truncate-tail
+                             (format "%s" (or (cadr row) "skipped")) 180 t)))
+                    rows))
+        (error nil)))))
 (defun anvil-elisp--ert-distilled-parse-failures (output)
-  "Parse failing test names, condition heads, and first backtrace from OUTPUT."
+  "Parse failing names, first differences and optional backtrace from OUTPUT."
   (let ((lines (split-string output "\n"))
-        (failures nil)
-        (order nil)
-        (first-backtrace nil)
-        (full-backtrace nil)
-        collect-backtrace
-        collect-condition
-        current-backtrace)
+        (failures nil) (order nil) (full-backtrace nil)
+        collect-backtrace collect-condition current-backtrace)
     (dolist (line lines)
       (cond
        ((string-match "^Test \\([^[:space:]]+\\) backtrace:$" line)
-        (setq collect-backtrace t
-              collect-condition nil
-              current-backtrace nil))
+        (setq collect-backtrace t collect-condition nil current-backtrace nil))
        ((and collect-backtrace
              (string-match "^Test \\([^[:space:]]+\\) condition:$" line))
-        (let ((name (match-string 1 line))
-              (joined (string-join (nreverse current-backtrace) "\n")))
-          (setq collect-backtrace nil
-                collect-condition name)
-          (when (and joined (not (string-empty-p joined))
-                     (null first-backtrace))
-            (setq first-backtrace
-                  (anvil-elisp--truncate-tail joined 600 t)
-                  full-backtrace
-                  (anvil-elisp--truncate-tail joined 8000 t)))))
-       (collect-backtrace
-        (push line current-backtrace))
-       ((and collect-condition
-             (not (string-empty-p (string-trim line))))
+        (setq collect-backtrace nil collect-condition (match-string 1 line))
+        (when (and current-backtrace (null full-backtrace))
+          (setq full-backtrace
+                (anvil-elisp--truncate-tail
+                 (string-join (nreverse current-backtrace) "\n") 8000 t))))
+       (collect-backtrace (push line current-backtrace))
+       ((and collect-condition (not (string-empty-p (string-trim line))))
         (unless (assoc collect-condition failures)
           (push collect-condition order)
           (push (cons collect-condition (string-trim line)) failures))
@@ -963,38 +971,57 @@ When FROM-START is non-nil, keep the head; otherwise keep the tail."
        ((string-match "^   FAILED  [0-9]+/[0-9]+  \\([^[:space:]]+\\)" line)
         (let ((name (match-string 1 line)))
           (unless (assoc name failures)
-            (push name order)
-            (push (cons name nil) failures))))))
+            (push name order) (push (cons name "failure") failures))))))
     (list :failed
           (mapcar (lambda (name)
                     (list :name name
-                          :error (or (cdr (assoc name failures))
-                                     "unknown failure")))
+                          :first-difference
+                          (anvil-elisp--ert-distilled-first-difference
+                           (cdr (assoc name failures)))))
                   (nreverse order))
-          :first-backtrace first-backtrace
           :full-backtrace full-backtrace)))
 
-(defun anvil-elisp--ert-run-distilled
+(defun anvil-elisp--ert-distilled-format (result &optional full)
+  "Print RESULT below 2000 characters unless FULL was explicitly requested."
+  (unless full
+    (let* ((failed (plist-get result :failed))
+           (skips (plist-get result :skipped-tests))
+           (files (plist-get result :file-results)))
+      (when (> (length failed) 2)
+        (setq result (plist-put result :failed (cl-subseq failed 0 2))
+              result (plist-put result :omitted-failures (- (length failed) 2))))
+      (when (> (length skips) 3)
+        (setq result (plist-put result :skipped-tests (cl-subseq skips 0 3))
+              result (plist-put result :omitted-skips (- (length skips) 3))))
+      (when (> (length files) 4)
+        (setq result (plist-put result :file-results (cl-subseq files 0 4))
+              result (plist-put result :omitted-files (- (length files) 4))))))
+  (let ((printed (format "%S" result)))
+    (when (and (not full) (> (length printed) 1800))
+      (let* ((failed (plist-get result :failed))
+             (skips (plist-get result :skipped-tests))
+             (files (plist-get result :file-results))
+             (small (list :ran (plist-get result :ran)
+                          :unexpected (plist-get result :unexpected)
+                          :skipped (plist-get result :skipped)
+                          :duration-sec (plist-get result :duration-sec)
+                          :exit-code (plist-get result :exit-code)
+                          :failed (and failed (list (car failed)))
+                          :omitted-failures (max 0 (1- (length failed)))
+                          :skipped-tests (and skips (list (car skips)))
+                          :omitted-skips (max 0 (1- (length skips)))
+                          :file-results (and files (cl-subseq files 0 (min 2 (length files))))
+                          :omitted-files (max 0 (- (length files) 2))
+                          :log-path (plist-get result :log-path))))
+        (setq printed (format "%S" small))))
+    printed))
+
+(defun anvil-elisp--ert-run-distilled-single
     (files &optional load_path root selector timeout_sec full)
-  "Run FILES in a fresh batch Emacs and return a fixed-shape digest.
+  "Run FILES in one fresh batch Emacs process and return a bounded digest.
 
-MCP Parameters:
-  files       - Required list of ERT test files to load.
-  load_path   - Optional list of `-L' directories (a JSON array or
-                one per line when passed as a string).  Defaults to the
-                repo root inferred from the first file plus its `tests/'
-                directory.
-  root        - Optional working directory.  Defaults to the repo root
-                inferred from the first file.
-  selector    - Optional ERT selector string passed to
-                `ert-run-tests-batch-and-exit'.
-  timeout_sec - Optional timeout in seconds (default 300).
-  full        - Optional truthy flag; when set, include the bounded raw
-                backtrace section under `:backtrace'.
-
-Returns a printed plist digest rather than the full ERT transcript.
-The raw log is always written to `:log-path'.  Timeout or crash returns
-`(:exit-code CODE :error STRING :tail STRING :log-path PATH)'."
+MCP Parameters are documented by `ert-run-distilled'.  This internal
+worker keeps the raw transcript at :log-path and reports first differences."
   (let* ((file-list (anvil-elisp--ensure-string-list files "files"))
          (base-root (anvil-elisp--repo-root-for-file (car file-list)))
          (root-dir (expand-file-name (or root base-root)))
@@ -1008,16 +1035,11 @@ The raw log is always written to `:log-path'.  Timeout or crash returns
                   (or (anvil-elisp--listify-arg load_path)
                       (list root-dir (expand-file-name "tests" root-dir)))))
          (timeout (if timeout_sec
-                      (max 1 (truncate (if (numberp timeout_sec)
-                                           timeout_sec
+                      (max 1 (truncate (if (numberp timeout_sec) timeout_sec
                                          (string-to-number timeout_sec))))
                     300))
          (log-path (make-temp-file "anvil-ert-distilled-" nil ".log"))
-         (result nil)
-         (argv nil)
-         (process nil)
-         (output "")
-         (exit-code 0))
+         (result nil) (argv nil) (process nil) (output "") (exit-code 0))
     (condition-case err
         (setq argv (anvil-elisp--ert-distilled-command
                     expanded-files expanded-load-path selector))
@@ -1026,67 +1048,55 @@ The raw log is always written to `:log-path'.  Timeout or crash returns
              (list :exit-code 2
                    :error (format "Invalid ert selector: %s"
                                   (error-message-string err))
-                   :tail ""
-                   :log-path log-path))))
+                   :tail "" :log-path log-path))))
     (unless result
       (let ((default-directory root-dir)
             (deadline (+ (float-time) timeout)))
         (setq process
               (make-process
                :name "anvil-ert-distilled"
-               :command
-               (list shell-file-name shell-command-switch
-                     (anvil-elisp--process-shell-command argv log-path))
+               :command (list shell-file-name shell-command-switch
+                              (anvil-elisp--process-shell-command argv log-path))
                :noquery t))
-        (while (and (process-live-p process)
-                    (< (float-time) deadline))
+        (while (and (process-live-p process) (< (float-time) deadline))
           (accept-process-output process 0.1))
         (when (process-live-p process)
           (ignore-errors (kill-process process))
-          (while (process-live-p process)
-            (accept-process-output process 0.05))
+          (while (process-live-p process) (accept-process-output process 0.05))
           (setq exit-code 124
-                result
-                (list :exit-code 124
-                      :error (format "ERT subprocess timed out after %s seconds"
-                                     timeout)
-                      :tail ""
-                      :log-path log-path))))
+                result (list :exit-code 124
+                             :error (format "ERT subprocess timed out after %s seconds" timeout)
+                             :tail "" :log-path log-path))))
       (setq output (anvil-elisp--read-file-string log-path))
       (when (and result (plist-member result :tail))
-        (setf (plist-get result :tail)
-              (anvil-elisp--truncate-tail output 1000)))
+        (setf (plist-get result :tail) (anvil-elisp--truncate-tail output 1000)))
       (unless result
         (setq exit-code (anvil-elisp--process-exit-code process))
         (let ((summary (anvil-elisp--ert-distilled-summary output)))
           (if (null summary)
               (setq result
                     (list :exit-code exit-code
-                          :error (format "ERT subprocess failed without a parsable summary (exit %s)"
-                                         exit-code)
+                          :error (format "ERT subprocess failed without a parsable summary (exit %s)" exit-code)
                           :tail (anvil-elisp--truncate-tail output 1000)
                           :log-path log-path))
-            (let ((failure-data
-                   (anvil-elisp--ert-distilled-parse-failures output)))
+            (let ((failure-data (anvil-elisp--ert-distilled-parse-failures output))
+                  (skips (anvil-elisp--ert-distilled-parse-skips output)))
               (setq result
                     (list :ran (plist-get summary :ran)
                           :unexpected (plist-get summary :unexpected)
                           :skipped (plist-get summary :skipped)
+                          :skipped-tests skips
                           :duration-sec (plist-get summary :duration-sec)
                           :exit-code exit-code
                           :log-path log-path))
               (when (> (plist-get summary :unexpected) 0)
-                (setq result
-                      (append result
-                              (list :failed (plist-get failure-data :failed)
-                                    :first-backtrace
-                                    (plist-get failure-data :first-backtrace))))
+                (setq result (append result
+                                     (list :failed (plist-get failure-data :failed))))
                 (when (anvil-elisp--truthy-arg full)
-                  (setq result
-                        (append result
-                                (list :backtrace
-                                      (plist-get failure-data :full-backtrace)))))))))))
-    (format "%S" result)))
+                  (setq result (append result
+                                       (list :backtrace
+                                             (plist-get failure-data :full-backtrace)))))))))))
+    (anvil-elisp--ert-distilled-format result (anvil-elisp--truthy-arg full))))
 
 (defun anvil-elisp--ert-run (file &optional selector fresh)
   "Run ERT tests from FILE and return a compact result plist.
@@ -1200,6 +1210,71 @@ isolation matters."
                        :skipped skipped
                        :elapsed-sec (- (float-time) start)
                        :failures (nreverse failures)))))
+(defun anvil-elisp--ert-run-distilled-per-file
+    (files load_path root selector timeout_sec full per_file_timeout_sec)
+  "Run each file of FILES in its own process and aggregate bounded results."
+  (let* ((file-list (anvil-elisp--ensure-string-list files "files"))
+         (timeout (or per_file_timeout_sec timeout_sec 300))
+         (items nil))
+    (dolist (file file-list)
+      (let* ((digest (car (read-from-string
+                           (anvil-elisp--ert-run-distilled-single
+                            (list file) load_path root selector timeout full))))
+             (brief (list :file file
+                          :exit-code (plist-get digest :exit-code)
+                          :ran (or (plist-get digest :ran) 0)
+                          :unexpected (or (plist-get digest :unexpected) 0)
+                          :skipped (or (plist-get digest :skipped) 0))))
+        (push (cons brief digest) items)))
+    (setq items (nreverse items))
+    (let ((failures nil) (skipped-tests nil) (exit-code 0)
+          (ran 0) (unexpected 0) (skipped 0) (duration 0.0))
+      (dolist (item items)
+        (let* ((brief (car item)) (digest (cdr item))
+               (file (plist-get brief :file))
+               (code (or (plist-get digest :exit-code) 0)))
+          (setq ran (+ ran (or (plist-get digest :ran) 0))
+                unexpected (+ unexpected (or (plist-get digest :unexpected) 0))
+                skipped (+ skipped (or (plist-get digest :skipped) 0))
+                duration (+ duration (or (plist-get digest :duration-sec) 0.0)))
+          (when (/= code 0) (setq exit-code (if (= code 124) 124 1)))
+          (dolist (failure (plist-get digest :failed))
+            (push (append (list :file file) failure) failures))
+          (dolist (skip (plist-get digest :skipped-tests))
+            (push (append (list :file file) skip) skipped-tests))))
+      (anvil-elisp--ert-distilled-format
+       (list :ran ran :unexpected unexpected :skipped skipped
+             :duration-sec duration :exit-code exit-code
+             :file-results (mapcar #'car items)
+             :failed (nreverse failures)
+             :skipped-tests (nreverse skipped-tests)))))
+)
+
+(defun anvil-elisp--ert-run-distilled
+    (files &optional load_path root selector timeout_sec full
+           per_file_timeout_sec one_process_per_file)
+  "Run FILES in batch Emacs and return a bounded test digest.
+
+PER-FILE-TIMEOUT-SEC assigns each file its own time limit and process.
+ONE-PROCESS-PER-FILE requests isolated processes even without a separate
+limit.  Skips include names and reasons; failures include only their first
+differing form/value.  Default output is capped below 2000 characters.
+
+MCP Parameters:
+  files - Required list of ERT test files.
+  load_path - Optional list of -L directories.
+  root - Optional working directory.
+  selector - Optional ERT selector.
+  timeout_sec - Overall timeout for one-process mode (default 300).
+  full - Optional truthy flag for bounded raw failure backtraces.
+  per_file_timeout_sec - Time limit for each isolated file process.
+  one_process_per_file - Run every file in its own process."
+  (if (or per_file_timeout_sec
+          (anvil-elisp--truthy-arg one_process_per_file))
+      (anvil-elisp--ert-run-distilled-per-file
+       files load_path root selector timeout_sec full per_file_timeout_sec)
+    (anvil-elisp--ert-run-distilled-single
+     files load_path root selector timeout_sec full)))
 
 ;;; Byte-compile — compact result
 
@@ -1339,14 +1414,7 @@ in tokens than shelling out and parsing stdout."
    :layer 'dev
    :server-id anvil-elisp--server-id
    :description
-   "Run batch ERT in a fresh `emacs --batch -Q' subprocess and return
-a fixed-shape digest:
-\(:ran N :unexpected N :skipped N :duration-sec F :exit-code N
- :log-path PATH ...).  Unexpected runs add failing test names plus the
-first backtrace head; `full' truthy includes the bounded raw backtrace
-section too.  Timeouts and crashes return only `:exit-code', `:error',
-`:tail', and `:log-path', so the response stays small even for large
-suites."
+   "Run batch ERT in fresh Emacs processes and return a bounded digest. Skipped tests include names and reasons. Failures include only each test's first :form/:value difference; pass full=t for a bounded backtrace. Pass per_file_timeout_sec to give each file an isolated process with its own time limit, or one_process_per_file=t for isolation using timeout_sec. Default output is capped at 1800 characters and counts omitted failures, skips or files."
    :read-only t)
   (anvil-server-register-tool
    #'anvil-elisp--byte-compile-file
