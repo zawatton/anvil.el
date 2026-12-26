@@ -1002,3 +1002,26 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
        (should (plist-get quoted :quoted))
        (should normal)
        (should-not (plist-get normal :quoted))))))
+(ert-deftest anvil-defs-test-winner-order-includes-fset-alias-and-guards ()
+  (anvil-defs-test--with-fixture
+   (lambda (dir _fixture)
+     (let ((first (expand-file-name "first.el" dir))
+           (second (expand-file-name "second.el" dir))
+           (order (expand-file-name "load-order.txt" dir)))
+       (with-temp-file first
+         (insert "(when (featurep 'anvil-test-flag)\n  (defun order-target () 'guarded))\n"
+                 "(defalias 'order-target (symbol-function 'fx-greet))\n"))
+       (with-temp-file second
+         (insert "(fset 'order-target (symbol-function 'fx-greet))\n"))
+       (with-temp-file order
+         (insert "second.el\nfirst.el\n"))
+       (anvil-defs-index-rebuild (list dir))
+       (let* ((result (anvil-defs--tool-definition-order
+                       "order-target" (format "%s,%s" first second)))
+              (rows (plist-get result :definitions)))
+         (should (= (plist-get result :total) 3))
+         (should (equal (plist-get (plist-get result :winner) :kind) "fset"))
+         (should (member "(when (featurep 'anvil-test-flag))"
+                         (plist-get (car rows) :guard))))
+       (let ((result (anvil-defs--tool-definition-order "order-target" nil order)))
+         (should (equal (plist-get (plist-get result :winner) :kind) "defalias")))))))

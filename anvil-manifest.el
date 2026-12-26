@@ -267,7 +267,7 @@ Keep this list tight (~15); items here dominate every system prompt.")
             "buffer-save"
             "bisect-test" "bisect-cancel" "bisect-last-result"
             "git-commit-message" "git-pr-body"
-            "defs-index-rebuild"
+            "defs-index-rebuild" "defs-winner"
             "diagnostics"
             "bench-profile-expr"
             "http-cache-clear"
