@@ -862,6 +862,45 @@ for the shared ingest path."
     ((or "js" "jsx" "ts" "tsx") (anvil-defs--scan-ts-file path))
     (_ (anvil-defs--scan-elisp-file path))))
 
+(defun anvil-defs--nested-definitions (top-starts)
+  "Return definition rows below top level in this Emacs Lisp buffer.
+That is code such as (unless (fboundp \\='f) (defun f ...)) and programs
+kept as quoted data by code generators.  TOP-STARTS lists the starts of
+the top-level forms, which the caller has already recorded."
+  (let ((tops (make-hash-table)) (rows nil))
+    (dolist (s top-starts) (puthash s t tops))
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward
+              "^[ \t]*\\([^;\"\n]*?\\)(\\(\\(?:cl-\\)?def[a-z-]+\\)[ \t]+\\(\\(?:\\sw\\|\\s_\\)+\\)"
+              nil t)
+        (let* ((start (match-end 1))
+               (kind (intern (match-string-no-properties 2)))
+               (name (match-string-no-properties 3))
+               (resume (point)))
+          (when (and (memq kind anvil-sexp--defining-forms)
+                     (not (gethash start tops))
+                     (not (nth 8 (save-excursion (syntax-ppss start)))))
+            (let* ((end (ignore-errors (scan-sexps start 1)))
+                   (sexp (and end (ignore-errors
+                                    (goto-char start) (read (current-buffer)))))
+                   (arglist (and sexp (anvil-defs--arglist sexp)))
+                   (arity (and arglist (ignore-errors
+                                         (anvil-defs--extract-arity arglist)))))
+              (when end
+                (push (list :kind (symbol-name kind) :name name
+                            :line (anvil-defs--line-at start)
+                            :end-line (anvil-defs--line-at end)
+                            :arity-min (car-safe arity)
+                            :arity-max (cdr-safe arity)
+                            :docstring-head
+                            (and sexp (anvil-defs--first-line
+                                       (anvil-defs--extract-docstring sexp)))
+                            :obsolete-p 0)
+                      rows))))
+          (goto-char resume))))
+    (nreverse rows)))
+
 (defun anvil-defs--scan-elisp-file (path)
   "Parse elisp PATH and return (:defs LIST :refs LIST :features LIST).
 All items are plists suitable for direct insertion by the ingest
@@ -914,7 +953,10 @@ same top-level parser."
                                        :context ecntx
                                        :kind (symbol-name ekind))
                                  refs))))))
-             (anvil-defs--walk-form-refs sexp context-str line-start emit))))))
+             (anvil-defs--walk-form-refs sexp context-str line-start emit))))
+       (dolist (d (anvil-defs--nested-definitions
+                   (mapcar (lambda (f) (plist-get f :form-start)) forms)))
+         (push d defs))))
     (list :defs (nreverse defs)
           :refs (nreverse refs)
           :features (nreverse features))))
@@ -1896,6 +1938,9 @@ MCP Parameters:
   (anvil-server-with-error-handling
    (let ((p (and (stringp paths) (not (string-empty-p paths))
                  (mapcar #'string-trim (split-string paths ",")))))
+     (dolist (dir p)
+       (unless (file-directory-p dir)
+         (error "Not a directory: %s (separate several with commas)" dir)))
      (anvil-defs-index-rebuild p))))
 
 (defun anvil-defs--tool-index-status ()

@@ -885,5 +885,38 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
       (when (file-directory-p base) (delete-directory base t)))))
 
 
+(ert-deftest anvil-defs-test-nested-definitions ()
+  "Definitions under a condition or in quoted data are indexed."
+  (let ((file (make-temp-file "anvil-defs-nested" nil ".el" "\
+(defun top-one (a) \"Doc.\" a)
+(unless (fboundp 'guarded)
+  (defun guarded (a &optional b)
+    \"Guarded doc.\"
+    (list a b)))
+;; (defun commented () 1)
+(defvar text \"
+(defun in-string () 1)\")
+(defconst unit
+  '(seq
+    (defun unit-leaf (x y z) (+ x y z))))
+(progn (defvar on-one-line 1))
+")))
+    (unwind-protect
+        (let ((defs (plist-get (anvil-defs--scan-elisp-file file) :defs)))
+          (should (equal (sort (mapcar (lambda (d) (plist-get d :name)) defs)
+                               #'string<)
+                         '("guarded" "on-one-line" "text" "top-one"
+                           "unit" "unit-leaf")))
+          (let ((d (seq-find (lambda (d) (equal (plist-get d :name) "guarded"))
+                             defs)))
+            (should (equal (list (plist-get d :line) (plist-get d :end-line)
+                                 (plist-get d :arity-min) (plist-get d :arity-max)
+                                 (plist-get d :docstring-head))
+                           '(3 5 1 2 "Guarded doc.")))))
+      (delete-file file))))
+
+(ert-deftest anvil-defs-test-rebuild-refuses-missing-dir ()
+  (should-error (anvil-defs--tool-index-rebuild "/no/such/dir:/other")))
+
 (provide 'anvil-defs-test)
 ;;; anvil-defs-test.el ends here
