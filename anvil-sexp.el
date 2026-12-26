@@ -1246,7 +1246,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
   (let* ((line (and (string-match "\\`\\(.+\\)@\\([0-9]+\\)\\'" name)
                     (string-to-number (match-string 2 name))))
          (name (if line (match-string 1 name) name))
-         (re (format "^[ \t]*[`',]*\\((\\(?:defun\\|defmacro\\|defsubst\\|defconst\\|defvar\\) %s\\)\\_>" (regexp-quote name))) found)
+         (re (format "^[ \t]*[`',]*\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\)\\_>" (regexp-quote name))) found)
     (goto-char (point-min))
     (while (re-search-forward re nil t)
       (let ((s (match-beginning 1)))

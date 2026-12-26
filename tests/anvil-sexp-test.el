@@ -1076,5 +1076,13 @@ window."
                          "balanced as a whole; unusual indentation or a misplaced parenthesis:\n2: two does not end before both")))
       (delete-directory dir t))))
 
+(ert-deftest anvil-sexp-test-nested-read-other-definers ()
+  (let ((f (make-temp-file "anvil-definers" nil ".el" "(when t\n  (defalias 'da (lambda (x) x))\n  (fset 'fs (lambda () 1))\n  (cl-defun cd (&key a) a)\n  (defcustom dc 1 \"d\"))\n")))
+    (unwind-protect
+        (dolist (c '(("da" . "(defalias 'da (lambda (x) x))") ("fs" . "(fset 'fs (lambda () 1))")
+                     ("cd" . "(cl-defun cd (&key a) a)") ("dc" . "(defcustom dc 1 \"d\")")))
+          (should (string-suffix-p (cdr c) (anvil-sexp--tool-nested-read f (car c)))))
+      (delete-file f))))
+
 (provide 'anvil-sexp-test)
 ;;; anvil-sexp-test.el ends here
