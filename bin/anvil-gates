@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""anvil-gates [-j JOBS] [-t SECONDS] [-n LINES] [-o DIR] 'COMMAND' ...   run checks in parallel, show only failures.
+"""anvil-gates [-j JOBS] [-t SECONDS] [-n LINES] [-o DIR] [-b REF] 'COMMAND' ...   run checks in parallel, show only failures.
 Each argument is one shell command.  Prints one line for all that passed, and for every failure its exit code, the lines that
-look like the reason (else the last lines) and the log's path.  Exit code 1 if any failed, 2 for wrong use."""
-import argparse, concurrent.futures, os, re, signal, subprocess, sys, tempfile, time
+look like the reason (else the last lines) and the log's path.  With -b, each failing
+command runs again in a clone of the committed state REF: lines which the base prints too are left out, and a command which fails
+there with the same lines counts as `KNOWN' and not as a failure.  Exit code 1 if any failed, 2 for wrong use."""
+import argparse, collections, concurrent.futures, os, re, shutil, signal, subprocess, sys, tempfile, time
 p = argparse.ArgumentParser(usage=__doc__)
 p.add_argument('-j', type=int, default=os.cpu_count()); p.add_argument('-t', type=float, default=1800)
-p.add_argument('-n', type=int, default=12); p.add_argument('-o'); p.add_argument('commands', nargs='+')
+p.add_argument('-n', type=int, default=12); p.add_argument('-o'); p.add_argument('-b'); p.add_argument('commands', nargs='+')
 a = p.parse_args()
 out = a.o or tempfile.mkdtemp(prefix='anvil-gates-'); os.makedirs(out, exist_ok=True)
 WHY = re.compile(r'(?i)\b(error|fail(ed|ure)?|mismatch|unexpected|refused?|not found|void-|\*\*\*)')
 NOT = re.compile(r'(?i)\b(0 (errors?|fail(ed|ures?)?|unexpected)|(errors?|fail(ed|ures?)?)[ =:]+0)\b')
-def run(ic):
-    i, c = ic; log = os.path.join(out, f'{i + 1:02d}.log'); s = time.time()
+def run(ic, cwd=None, tag=''):
+    i, c = ic; log = os.path.join(out, f'{i + 1:02d}{tag}.log'); s = time.time()
     with open(log, 'wb') as f:
-        q = subprocess.Popen(['bash', '-c', c], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        q = subprocess.Popen(['bash', '-c', c], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True, cwd=cwd)
         try: rc = q.wait(a.t)
         except subprocess.TimeoutExpired:
             os.killpg(q.pid, signal.SIGKILL); q.wait(); rc = f'timeout after {a.t:g} s'
@@ -21,8 +23,30 @@ def run(ic):
 with concurrent.futures.ThreadPoolExecutor(max(1, a.j)) as e: res = list(e.map(run, enumerate(a.commands)))
 ok = [r for r in res if r[1] == 0]; bad = [r for r in res if r[1] != 0]
 if ok: print(f'PASS {len(ok)}: ' + ', '.join(f'{c[:60]} ({s:.0f}s)' for c, _, s, _ in ok))
+base = {}
+if a.b and bad:
+    top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    ref = subprocess.run(['git', 'rev-parse', '--verify', '-q', a.b + '^{commit}'], capture_output=True, text=True).stdout.strip()
+    if not (top and ref): print(f'anvil-gates: no commit {a.b} here', file=sys.stderr); sys.exit(2)
+    clone = os.path.join(out, 'base')
+    subprocess.run(['git', 'clone', '-q', '--shared', '--no-checkout', top, clone], check=True)
+    subprocess.run(['git', '-C', clone, 'checkout', '-q', ref], check=True)
+    cwd = os.path.join(clone, os.path.relpath(os.getcwd(), top))
+    with concurrent.futures.ThreadPoolExecutor(max(1, a.j)) as e:
+        base = {r[0]: r for r in e.map(lambda ic: run(ic, cwd, '-base'), [(int(os.path.basename(r[3])[:2]) - 1, r[0]) for r in bad])}
+# The same finding on another line, or in the clone's directory, is the same finding.
+def key(l): return re.sub(r'(^|:)\d+\b', r'\1N', l.replace(os.path.join(out, 'base'), '').replace(os.getcwd(), '')).strip()
+known = 0
 for c, rc, s, log in bad:
     lines = open(log, errors='replace').read().splitlines()
+    if c in base:
+        old = collections.Counter(key(l) for l in open(base[c][3], errors='replace').read().splitlines()); new = []
+        for l in lines:
+            if old[key(l)] > 0: old[key(l)] -= 1
+            else: new.append(l)
+        if base[c][1] == rc and not new: known += 1; print(f'KNOWN {c[:100]} (rc {rc}, the same lines on {a.b}) {log}'); continue
+        print(f'FAIL {c[:100]} (rc {rc}, on {a.b} rc {base[c][1]}; new lines only) {log}'); print('\n'.join('  ' + l[:200] for l in new[:a.n])); continue
     why = [l for l in lines if WHY.search(l) and not NOT.search(l)][-a.n:] or lines[-a.n:]
     print(f'FAIL {c[:100]} (rc {rc}, {s:.0f}s) {log}'); print('\n'.join('  ' + l[:200] for l in why))
-sys.exit(1 if bad else 0)
+if base: shutil.rmtree(os.path.join(out, 'base'), ignore_errors=True)
+sys.exit(1 if len(bad) > known else 0)
