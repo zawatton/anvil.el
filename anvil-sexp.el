@@ -784,6 +784,74 @@ SCOPE may be:
      (t (error "anvil-sexp: scope %S does not exist" scope))))
    (t (error "anvil-sexp: unsupported scope shape %S" scope))))
 
+(defun anvil-sexp--scan-text-symbol-refs (file old-name)
+  "Return whole-symbol hits for OLD-NAME in FILE outside comments.
+Strings and quoted forms are included."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
+    (with-syntax-table emacs-lisp-mode-syntax-table
+      (setq-local parse-sexp-ignore-comments t)
+      (let ((re (format "\\_<%s\\_>" (regexp-quote old-name))) hits)
+        (goto-char (point-min))
+        (while (re-search-forward re nil t)
+          (let ((start (match-beginning 0)) (end (match-end 0)))
+            (unless (nth 4 (save-excursion (syntax-ppss start)))
+              (push (cons start end) hits))))
+        (nreverse hits)))))
+
+(defun anvil-sexp--tool-rename-across-files
+    (old new &optional scope exclude apply max-chars)
+  "Preview renaming OLD to NEW across SCOPE, including strings and tests.
+EXCLUDE is a list or comma-separated set of paths to omit.  APPLY writes
+only when explicitly truthy.  MAX-CHARS bounds the result (default 1800).
+The preview lists hit counts by file and counts omitted rows."
+  (anvil-server-with-error-handling
+   (let* ((max-chars (max 160 (min 1990 (or max-chars 1800))))
+          (files (anvil-sexp--resolve-scope scope))
+          (excluded (cond ((null exclude) nil)
+                          ((listp exclude) exclude)
+                          ((stringp exclude)
+                           (split-string exclude "," t "[ \t\n]+"))
+                          (t (error "exclude must be a path list or comma-separated string"))))
+          (excluded (mapcar #'expand-file-name excluded))
+          (ops nil) counts (total 0))
+     (unless (and (stringp old) (stringp new)
+                  (not (string-empty-p old)) (not (string-empty-p new)))
+       (error "OLD and NEW must be non-empty symbol names"))
+     (dolist (file files)
+       (let ((expanded (expand-file-name file)))
+         (unless (cl-some (lambda (ex)
+                            (or (equal expanded ex)
+                                (and (file-directory-p ex)
+                                     (file-in-directory-p expanded ex))))
+                          excluded)
+           (let ((hits (anvil-sexp--scan-text-symbol-refs expanded old)))
+             (when hits
+               (push (cons expanded (length hits)) counts)
+               (cl-incf total (length hits))
+               (dolist (hit hits)
+                 (push (list :file expanded :range hit :replacement new
+                             :reason (format "rename symbol %s->%s" old new))
+                       ops)))))))
+     (setq counts (sort counts (lambda (a b) (string< (car a) (car b))))
+           ops (nreverse ops))
+     (when (anvil-sexp--truthy apply)
+       (anvil-sexp--apply-plan (list :ops ops)))
+     (let* ((mode (if (anvil-sexp--truthy apply) "applied" "preview"))
+            (prefix (format "%s %s -> %s: %d hits across %d files\n"
+                            mode old new total (length counts)))
+            (out prefix) (shown 0))
+       (dolist (entry counts)
+         (let ((line (format "%s: %d\n" (car entry) (cdr entry))))
+           (when (<= (+ (length out) (length line) 24) max-chars)
+             (setq out (concat out line) shown (1+ shown)))))
+       (let ((omitted (- (length counts) shown)))
+         (when (> omitted 0)
+           (let ((suffix (format "... omitted-files=%d\n" omitted)))
+             (setq out (concat (substring out 0 (min (length out)
+                                                      (- max-chars (length suffix))))
+                               suffix))))
+         out)))))
 (defun anvil-sexp--rename-plan (scope old new &optional kinds)
   "Build an edit plan renaming OLD to NEW across SCOPE.
 KINDS restricts reference kinds (list of symbols; nil = all).
@@ -1610,6 +1678,15 @@ enclosing list.  WRAPPER must contain the placeholder token
 Preview by default; apply=t writes to disk.")
 
   (anvil-server-register-tool
+   (anvil-server-encode-handler #'anvil-sexp--tool-rename-across-files)
+   :id "sexp-rename-across-files"
+   :intent '(code-bulk-edit)
+   :layer 'core
+   :server-id anvil-sexp--server-id
+   :description
+   "Preview a whole-symbol rename across SCOPE, including quoted code, docstrings and tests. Comments are skipped. EXCLUDE is a comma-separated list of files or directories. Default is preview; pass apply=t to write. Per-file counts are capped at 1800 characters by default and omitted files are counted.")
+
+  (anvil-server-register-tool
    (anvil-server-encode-handler #'anvil-sexp--tool-rename-symbol)
    :id "sexp-rename-symbol"
    :intent '(code-bulk-edit)
@@ -1698,7 +1775,7 @@ Refuses unknown or duplicate names. Unbalanced input names its first form and li
                 "sexp-verify"
                 "sexp-replace-defun"
                 "sexp-wrap-form"
-                "sexp-rename-symbol"
+                "sexp-rename-symbol"\n                "sexp-rename-across-files"
                 "sexp-replace-call"
                 "nested-defun-read"\n                "nested-defun-list"
                 "nested-defun-replace"

@@ -1142,3 +1142,63 @@ window."
         (goto-char (point-min))
         (search-forward "(defun a ()\n")
         (should (looking-at "      (message "))))))
+
+(ert-deftest anvil-sexp-test-rename-across-files-dry-run-strings-and-excludes ()
+  "Preview and apply whole-symbol renames in code, strings and tests."
+  (let* ((dir (make-temp-file "anvil-rename-all-" t))
+         (a (expand-file-name "a.el" dir))
+         (b (expand-file-name "b-test.el" dir))
+         (c (expand-file-name "excluded.el" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file a
+            (insert "(defun rename-me () \"rename-me in docstring\"\n"
+                    "  'rename-me (list 'rename-me))\n"
+                    ";; rename-me stays in comment\n"
+                    "rename-mes\n"))
+          (with-temp-file b
+            (insert "(ert-deftest rename-me-test ()\n"
+                    "  (should (equal 'rename-me \"rename-me\")))\n"))
+          (with-temp-file c (insert "(defun rename-me () 1)\n"))
+          (let ((before (with-temp-buffer
+                          (insert-file-contents a) (buffer-string)))
+                (preview (anvil-sexp--tool-rename-across-files
+                          "rename-me" "renamed" dir c)))
+            (should (string-match-p "preview rename-me -> renamed: 6 hits across 2 files"
+                                    preview))
+            (should (string-match-p "a.el: 4" preview))
+            (should (string-match-p "b-test.el: 2" preview))
+            (should-not (string-match-p "excluded.el" preview))
+            (should (equal before (with-temp-buffer
+                                    (insert-file-contents a) (buffer-string)))))
+          (anvil-sexp--tool-rename-across-files "rename-me" "renamed" dir c "t")
+          (let ((after (with-temp-buffer
+                         (insert-file-contents a) (buffer-string))))
+            (should (string-match-p "defun renamed" after))
+            (should (string-match-p "renamed in docstring" after))
+            (should (string-match-p "rename-me stays in comment" after))
+            (should (string-match-p "rename-mes" after)))
+          (should (string-match-p "defun rename-me" (with-temp-buffer
+                                                       (insert-file-contents c)
+                                                       (buffer-string))))
+          (let ((test-after (with-temp-buffer
+                              (insert-file-contents b)
+                              (buffer-string))))
+            (should (string-match-p "ert-deftest rename-me-test" test-after))
+            (should (string-match-p "'renamed \"renamed\"" test-after))))
+      (delete-directory dir t))))
+
+(ert-deftest anvil-sexp-test-rename-across-files-output-cap ()
+  "Count file rows omitted from the bounded rename preview."
+  (let ((dir (make-temp-file "anvil-rename-cap-" t)))
+    (unwind-protect
+        (progn
+          (dotimes (i 45)
+            (with-temp-file (expand-file-name (format "file-%02d.el" i) dir)
+              (insert "(defun old-name () 1)\n")))
+          (let ((result (anvil-sexp--tool-rename-across-files
+                         "old-name" "new-name" dir nil nil 180)))
+            (should (<= (length result) 180))
+            (should (string-match-p "45 hits across 45 files" result))
+            (should (string-match-p "omitted-files=[1-9][0-9]*" result))))
+      (delete-directory dir t))))
