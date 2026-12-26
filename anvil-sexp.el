@@ -804,9 +804,17 @@ Strings and quoted forms are included."
   "Preview renaming OLD to NEW across SCOPE, including strings and tests.
 EXCLUDE is a list or comma-separated set of paths to omit.  APPLY writes
 only when explicitly truthy.  MAX-CHARS bounds the result (default 1800).
-The preview lists hit counts by file and counts omitted rows."
+The preview lists hit counts by file and counts omitted rows.
+
+MCP Parameters:
+  old - Symbol to rename (string).
+  new - New name (string).
+  scope - Optional file or directory to search (string).
+  exclude - Optional comma-separated paths to leave out (string).
+  apply - Truthy string to write; without it only a preview is made.
+  max-chars - Optional bound of the result, default 1800."
   (anvil-server-with-error-handling
-   (let* ((max-chars (max 160 (min 1990 (or max-chars 1800))))
+   (let* ((max-chars (max 160 (min 1990 (if (stringp max-chars) (string-to-number max-chars) (or max-chars 1800)))))
           (files (anvil-sexp--resolve-scope scope))
           (excluded (cond ((null exclude) nil)
                           ((listp exclude) exclude)
@@ -1462,14 +1470,19 @@ MCP Parameters:
 
 (defun anvil-sexp--tool-nested-list (file name &optional max-chars)
   "List definitions of NAME below FILE with locations and body comparison.
-The result is bounded by MAX-CHARS (default 1800) and reports omitted rows."
-  (let* ((max-chars (max 180 (min 1990 (or max-chars 1800))))
+The result is bounded by MAX-CHARS (default 1800) and reports omitted rows.
+
+MCP Parameters:
+  file - File or directory to search (string).
+  name - Name of the definition (string).
+  max-chars - Optional bound of the result, default 1800."
+  (let* ((max-chars (max 180 (min 1990 (if (stringp max-chars) (string-to-number max-chars) (or max-chars 1800)))))
          (files (if (file-directory-p file)
                     (directory-files-recursively file "\\.el\\'" nil
                      (lambda (d) (not (member (file-name-nondirectory d)
                                               '(".git" "target" "node_modules")))))
                   (list file)))
-         (re (format "\\((\\(?:defun\\|defmacro\\|defsubst\\) %s\\_>\\)"
+         (re (format "\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\_>\\)"
                      (regexp-quote name)))
          rows first-body (all-equal t))
     (dolist (path files)
