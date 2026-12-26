@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Show log errors with two surrounding lines."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import time
+
+MARKER = re.compile(r"\b(?:FAIL(?:ED)?|Error)\b|Traceback", re.IGNORECASE)
+
+
+def selected_ranges(lines: list[str]) -> tuple[list[tuple[int, int]], int]:
+    hits = [index for index, line in enumerate(lines) if MARKER.search(line)]
+    ranges = []
+    for hit in hits:
+        start, end = max(0, hit - 2), min(len(lines), hit + 3)
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+        else:
+            ranges.append((start, end))
+    return ranges, len(hits)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file")
+    parser.add_argument("--kind", help="Accepted for compatibility; diagnostics are selected for every log kind")
+    parser.add_argument("--max-chars", type=int, default=1800)
+    args = parser.parse_args()
+    path = Path(args.file)
+    try:
+        text = path.read_text(errors="replace")
+        age = max(0, int(time.time() - path.stat().st_mtime))
+    except OSError as exc:
+        parser.error(str(exc))
+    lines = text.splitlines()
+    ranges, hits = selected_ranges(lines)
+    state = "running" if 0 <= time.time() - path.stat().st_mtime < 60 else f"quiet; last changed {age}s ago"
+    budget = max(300, min(args.max_chars, 1800))
+    out = [f"{state}; {hits} diagnostic line(s)"]
+    shown = set()
+    for start, end in ranges:
+        block = []
+        for index in range(start, end):
+            raw = lines[index]
+            limit = 220 if MARKER.search(raw) else 160
+            line = raw if len(raw) <= limit else raw[:limit - 3] + "..."
+            block.append(f"{index + 1}: {line}")
+        candidate = out + block
+        if len("\n".join(candidate)) > budget:
+            break
+        out = candidate
+        shown.update(range(start, end))
+    omitted = len(lines) - len(shown)
+    if omitted:
+        out.append(f"{omitted} log line(s) omitted")
+    report = "\n".join(out)
+    if len(report) > budget:
+        report = report[:budget - 60].rsplit("\n", 1)[0] + f"\n{omitted} log line(s) omitted"
+    print(report)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
