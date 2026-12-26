@@ -1392,6 +1392,79 @@ MCP Parameters:
              (mapconcat #'identity (seq-take lines 200) "\n")
              (if (> n 200) (format "\n... %d more" (- n 200)) "")))))
 
+(defun anvil-sexp--tool-nested-list (file name &optional max-chars)
+  "List definitions of NAME below FILE with locations and body comparison.
+The result is bounded by MAX-CHARS (default 1800) and reports omitted rows."
+  (let* ((max-chars (max 180 (min 1990 (or max-chars 1800))))
+         (files (if (file-directory-p file)
+                    (directory-files-recursively file "\\.el\\'" nil
+                     (lambda (d) (not (member (file-name-nondirectory d)
+                                              '(".git" "target" "node_modules")))))
+                  (list file)))
+         (re (format "\\((\\(?:defun\\|defmacro\\|defsubst\\) %s\\_>\\)"
+                     (regexp-quote name)))
+         rows first-body (all-equal t))
+    (dolist (path files)
+      (with-temp-buffer
+        (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents path))
+        (with-syntax-table emacs-lisp-mode-syntax-table
+          (setq-local parse-sexp-ignore-comments t)
+          (goto-char (point-min))
+          (while (re-search-forward re nil t)
+            (let ((start (match-beginning 1)))
+              (unless (nth 8 (save-excursion (syntax-ppss start)))
+                (condition-case nil
+                    (let* ((end (scan-sexps start 1))
+                           (form (car (read-from-string
+                                       (buffer-substring-no-properties start end))))
+                           (body (cdddr form))
+                           (state (save-excursion (syntax-ppss start)))
+                           (open (nth 1 state))
+                           (context "none"))
+                      (while (and open (equal context "none"))
+                        (let* ((head-pos (1+ open))
+                               (head (save-excursion
+                                       (goto-char head-pos)
+                                       (skip-chars-forward " \t\n")
+                                       (condition-case nil (read (current-buffer))
+                                         (error nil)))))
+                          (when (memq head '(unless when if cond quote))
+                            (setq context (symbol-name head)))
+                          (setq open (nth 1 (save-excursion (syntax-ppss open))))))
+                      (when (and (equal context "none")
+                                 open (eq (char-before open) ?'))
+                        (setq context "quote"))
+                      (if rows
+                          (unless (equal first-body body) (setq all-equal nil))
+                        (setq first-body body))
+                      (push (list path (line-number-at-pos start)
+                                  (- end start) context)
+                            rows))
+                  (error nil))))))))
+    (setq rows (sort rows (lambda (a b)
+                            (if (equal (car a) (car b)) (< (cadr a) (cadr b))
+                              (string< (car a) (car b))))))
+    (let* ((total (length rows))
+           (status (if all-equal "yes" "no"))
+           (prefix (format "definitions=%d bodies-equal=%s\n" total status))
+           (shown 0) (out prefix))
+      (while rows
+        (let* ((row (car rows))
+               (line (format "%s:%d size=%d enclosing=%s\n"
+                             (nth 0 row) (nth 1 row) (nth 2 row) (nth 3 row)))
+               (remaining (1- (length rows)))
+               (suffix (if (> remaining 0) (format "... omitted=%d\n" remaining) "")))
+          (if (> (+ (length out) (length line) (length suffix)) max-chars)
+              (setq rows nil)
+            (setq out (concat out line) shown (1+ shown) rows (cdr rows))))
+        )
+      (let ((omitted (- total shown)))
+        (when (> omitted 0)
+          (let ((suffix (format "... omitted=%d\n" omitted)))
+            (setq out (concat (substring out 0 (min (length out)
+                                                     (- max-chars (length suffix))))
+                              suffix))))
+        out))))
 (defun anvil-sexp--tool-nested-replace (file name new_form)
   "Replace the definition of NAME in FILE by NEW_FORM and write FILE.
 
@@ -1539,6 +1612,14 @@ sexp-* tools cannot see.  FILE may be a directory: its .el files are
 searched.  Returns FILE:START-END and the text.")
 
   (anvil-server-register-tool
+   (anvil-server-encode-handler #'anvil-sexp--tool-nested-list)
+   :id "nested-defun-list"
+   :intent '(code-extract structure)
+   :layer 'core
+   :server-id anvil-sexp--server-id
+   :read-only t
+   :description
+   "List definitions of NAME below FILE with line, character size, enclosing condition head and body equality. Output is capped at 1800 characters by default; truncated rows are counted. Pass max_chars to change the cap.")  (anvil-server-register-tool
    (anvil-server-encode-handler #'anvil-sexp--tool-nested-callers)
    :id "nested-callers"
    :intent '(code-extract structure)
@@ -1582,7 +1663,7 @@ Refuses unbalanced text, an unknown name and a name defined twice."))
                 "sexp-wrap-form"
                 "sexp-rename-symbol"
                 "sexp-replace-call"
-                "nested-defun-read"
+                "nested-defun-read"\n                "nested-defun-list"
                 "nested-defun-replace"
                 "nested-parens-check"
                 "nested-callers"))

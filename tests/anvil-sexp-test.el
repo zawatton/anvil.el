@@ -1086,3 +1086,37 @@ window."
 
 (provide 'anvil-sexp-test)
 ;;; anvil-sexp-test.el ends here
+
+(ert-deftest anvil-sexp-test-nested-defun-list-directory-and-limit ()
+  "List nested definitions with contexts, body equality and omitted count."
+  (let* ((dir (make-temp-file "anvil-nested-list-" t))
+         (a (expand-file-name "a.el" dir))
+         (b (expand-file-name "b.el" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file a
+            (insert "(when t (defun sample-list-x (x) (+ x 1)))\n"
+                    "(quote (defun sample-list-x (x) (+ x 1)))\n"))
+          (with-temp-file b
+            (insert "(unless t (defun sample-list-x (x) (- x 1)))\n"))
+          (let ((result (anvil-sexp--tool-nested-list dir "sample-list-x" 180)))
+            (should (string-match-p "definitions=3 bodies-equal=no" result))
+            (should (string-match-p "enclosing=when" result))
+            (should (string-match-p "enclosing=quote" result))
+            (should (string-match-p "omitted=[12]" result))
+            (should (<= (length result) 180))))
+      (delete-directory dir t))))
+
+(ert-deftest anvil-sexp-test-nested-defun-list-default-output-cap ()
+  "Keep the default listing below 2000 characters and count omitted rows."
+  (let ((file (make-temp-file "anvil-nested-list-cap-" nil ".el")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (dotimes (i 48)
+              (insert (format "(when t (defun cap-list-x () (+ %d 1)))\n" i))))
+          (let ((result (anvil-sexp--tool-nested-list file "cap-list-x")))
+            (should (<= (length result) 1800))
+            (should (string-match-p "definitions=48" result))
+            (should (string-match-p "omitted=[1-9][0-9]*" result))))
+      (delete-file file))))
