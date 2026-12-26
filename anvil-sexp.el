@@ -1241,15 +1241,26 @@ NEW-FORM may reference positional arguments via %1 %2 etc.  See
 ;; a single form there; these two find a definition at any depth, by text.
 
 (defun anvil-sexp--nested-bounds (name)
-  "Bounds of the only (defun NAME ...) in this buffer, at any depth."
-  (let ((re (format "^[ \t]*\\((\\(?:defun\\|defmacro\\|defsubst\\|defconst\\|defvar\\) %s\\)\\_>" (regexp-quote name))) found)
+  "Bounds of the only (defun NAME ...) in this buffer, at any depth.
+NAME@LINE chooses the definition that starts on LINE among several."
+  (let* ((line (and (string-match "\\`\\(.+\\)@\\([0-9]+\\)\\'" name)
+                    (string-to-number (match-string 2 name))))
+         (name (if line (match-string 1 name) name))
+         (re (format "^[ \t]*[`',]*\\((\\(?:defun\\|defmacro\\|defsubst\\|defconst\\|defvar\\) %s\\)\\_>" (regexp-quote name))) found)
     (goto-char (point-min))
     (while (re-search-forward re nil t)
       (let ((s (match-beginning 1)))
         (unless (nth 8 (save-excursion (syntax-ppss s)))
-          (push (cons s (scan-sexps s 1)) found))))
-    (cond ((null found) (error "No definition of %s in this file" name))
-          ((cdr found) (error "%d definitions of %s in this file" (length found) name))
+          (when (or (null line) (= line (line-number-at-pos s)))
+            (push (cons s (scan-sexps s 1)) found)))))
+    (cond ((null found) (error "No definition of %s in this file%s" name
+                               (if line (format " on line %d" line) "")))
+          ((cdr found)
+           (error "%d definitions of %s in this file, on lines %s; choose one as %s@LINE"
+                  (length found) name
+                  (mapconcat (lambda (b) (number-to-string (line-number-at-pos (car b))))
+                             (reverse found) ", ")
+                  name))
           (t (car found)))))
 
 (defmacro anvil-sexp--with-nested-file (file &rest body)
@@ -1263,7 +1274,8 @@ NEW-FORM may reference positional arguments via %1 %2 etc.  See
 (defun anvil-sexp--nested-file (file name)
   "Return FILE, or when it is a directory the one .el file below it defining NAME."
   (if (not (file-directory-p file)) file
-    (let ((re (format "(\\(?:cl-\\)?def[a-z-]+[ \t]+'?%s\\_>" (regexp-quote name)))
+    (let ((re (format "(\\(?:cl-\\)?def[a-z-]+[ \t]+'?%s\\_>"
+                      (regexp-quote (replace-regexp-in-string "@[0-9]+\\'" "" name))))
           (found nil))
       (dolist (f (directory-files-recursively
                   file "\\`[^.].*\\.el\\'" nil
@@ -1273,7 +1285,9 @@ NEW-FORM may reference positional arguments via %1 %2 etc.  See
           (insert-file-contents f)
           (when (with-syntax-table emacs-lisp-mode-syntax-table
                   (and (re-search-forward re nil t)
-                       (ignore-errors (anvil-sexp--nested-bounds name))))
+                       ;; Several definitions in one file are that file's answer.
+                       (condition-case e (anvil-sexp--nested-bounds name)
+                         (error (string-match-p "choose one" (cadr e))))))
             (push f found))))
       (cond ((null found) (error "No definition of %s below %s" name file))
             ((cdr found) (error "%s is defined in %d files: %s" name (length found)
@@ -1320,7 +1334,7 @@ MCP Parameters:
 
 MCP Parameters:
   file - Absolute path of the .el file, or of a directory to search.
-  name - Name of the function, macro or variable."
+  name - Name of the function, macro or variable; NAME@LINE among several."
   (anvil-server-with-error-handling
    (setq file (anvil-sexp--nested-file file name))
    (anvil-sexp--with-nested-file file
@@ -1383,7 +1397,8 @@ MCP Parameters:
 
 MCP Parameters:
   file     - Absolute path of the .el file.
-  name     - Name of the function, macro or variable to replace.
+  name     - Name of the function, macro or variable to replace; NAME@LINE
+             among several.
   new_form - Source text: one or more complete forms, comments allowed."
   (anvil-server-with-error-handling
    (with-temp-buffer

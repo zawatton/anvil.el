@@ -1019,7 +1019,19 @@ window."
     (should (string-suffix-p ":5-6\n(defun a (x)\n      (list x \"(\" ?\\())"
                              (anvil-sexp--tool-nested-read f "a")))
     (should-error (anvil-sexp--tool-nested-read f "none"))
-    (should-error (anvil-sexp--tool-nested-read f "twice"))))
+    (should (string-match-p "on lines 8, 9; choose one as twice@LINE"
+                            (error-message-string
+                             (should-error (anvil-sexp--tool-nested-read f "twice")))))
+    (should (string-suffix-p "(defun twice () 2)" (anvil-sexp--tool-nested-read f "twice@9")))
+    (should-error (anvil-sexp--tool-nested-read f "twice@7"))))
+
+;; A generator may hold one definition behind its own quote.
+(ert-deftest anvil-sexp-test-nested-read-quoted ()
+  (let ((f (make-temp-file "anvil-quoted" nil ".el" "(list\n '(defun q (x) x)\n `(defun r () ,x))\n")))
+    (unwind-protect
+        (progn (should (string-suffix-p "\n(defun q (x) x)" (anvil-sexp--tool-nested-read f "q")))
+               (should (string-suffix-p "\n(defun r () ,x)" (anvil-sexp--tool-nested-read f "r"))))
+      (delete-file f))))
 
 ;; Owners are the innermost definitions, also in quoted data; comments and
 ;; the definition itself do not count, a longer name is another name.
