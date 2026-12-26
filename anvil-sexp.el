@@ -1384,26 +1384,33 @@ MCP Parameters:
            (unless (nth 8 (save-excursion (syntax-ppss start)))
              (push (list start (save-excursion (goto-char start) (current-column)) name) defs))))
        (setq defs (nreverse defs))
-       (while defs
-         (pcase-let* ((`(,start ,column ,name) (car defs))
-                      (next (seq-find (lambda (d) (<= (nth 1 d) column)) (cdr defs)))
-                      (end (ignore-errors (scan-sexps start 1))))
-           (when (or (null end) (and next (> end (car next))))
-             (push (format "%d: %s does not end before %s" (line-number-at-pos start) name
-                           (if next (nth 2 next) "the end of the file"))
-                   bad)))
-         (setq defs (cdr defs)))
-       (let ((whole (condition-case nil
-                        (progn (goto-char (point-min))
-                               (while (progn (forward-comment (point-max)) (not (eobp)))
-                                 (goto-char (scan-sexps (point) 1)))
-                               t)
-                      (error nil))))
-         (cond ((and whole (null bad)) "balanced")
-               ((null bad) "unbalanced, but no definition looks wrong")
-               (t (concat (if whole "balanced as a whole; unusual indentation or a misplaced parenthesis:\n"
-                            "unbalanced:\n")
-                          (string-join (seq-take (nreverse bad) 10) "\n")))))))))
+       (let ((all-defs (copy-sequence defs)))
+	 (while defs
+           (pcase-let* ((`(,start ,column ,name) (car defs))
+			(next (seq-find (lambda (d) (<= (nth 1 d) column)) (cdr defs)))
+			(end (ignore-errors (scan-sexps start 1))))
+             (when (or (null end) (and next (> end (car next))))
+               (push (format "line %d, column %d: %s does not end before %s"
+                             (line-number-at-pos start) (1+ column) name
+                             (if next (nth 2 next) "the end of the file")) bad)))
+           (setq defs (cdr defs)))
+	 (let ((whole (condition-case nil
+                          (progn (goto-char (point-min))
+				 (while (progn (forward-comment (point-max)) (not (eobp)))
+                                   (goto-char (scan-sexps (point) 1)))
+				 t)
+			(error (point)))))
+           (when (and (integerp whole) (null bad))
+             (let ((owner (car (last (seq-filter (lambda (d) (<= (car d) whole)) all-defs)))))
+               (push (format "line %d, column %d: unmatched parenthesis inside %s"
+                             (line-number-at-pos whole)
+                             (1+ (save-excursion (goto-char whole) (current-column)))
+                             (if owner (nth 2 owner) "the quoted unit")) bad)))
+           (cond ((and (eq whole t) (null bad)) "balanced")
+		 ((null bad) "unbalanced, but no definition looks wrong")
+		 (t (concat (if (eq whole t) "balanced as a whole; unusual indentation or a misplaced parenthesis:\n"
+                              "unbalanced:\n")
+                            (string-join (seq-take (nreverse bad) 10) "\n"))))))))))
 
 (defun anvil-sexp--tool-nested-read (file name)
   "Return the definition of NAME in FILE, also inside a quoted native unit.
