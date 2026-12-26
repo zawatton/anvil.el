@@ -1768,12 +1768,12 @@ Returns (:totals :hotspots :cluster-count :clusters)."
 
 (defun anvil-defs--tool-search (name &optional kind fuzzy limit)
   "List indexed definitions matching NAME.
-Lazy-loads `anvil-sexp' for the shared truthy helper so the
-`anvil-defs' top-level has no build-time dep on `anvil-sexp'.
+Definitions inside quoted or generated forms may be absent; use
+`nested-defun-read' or `nested-defun-list' to inspect those forms.
 
 MCP Parameters:
   name   - Symbol name (string).
-  kind   - Optional comma-separated kind filter, e.g. \"defun,cl-defun\".
+  kind   - Optional comma-separated kind filter, e.g. "defun,cl-defun".
   fuzzy  - Non-nil truthy string enables LIKE %NAME% matching.
   limit  - Maximum rows (string or integer); default 50."
   (anvil-server-with-error-handling
@@ -1787,10 +1787,12 @@ MCP Parameters:
 
 (defun anvil-defs--tool-references (symbol &optional kind limit)
   "List indexed references of SYMBOL.
+References inside quoted or generated forms may be absent; use
+`nested-callers' on a file or directory to find those uses.
 
 MCP Parameters:
   symbol - Symbol name (string).
-  kind   - Optional comma-separated ref.kind filter, e.g. \"call,quote\".
+  kind   - Optional comma-separated ref.kind filter, e.g. "call,quote".
   limit  - Maximum rows; default 500."
   (anvil-server-with-error-handling
    (let ((k (and (stringp kind) (not (string-empty-p kind))
@@ -1962,14 +1964,7 @@ MCP Parameters: (none)"
    :layer 'core
    :server-id anvil-defs--server-id
    :description
-   "Layer 2 of anvil progressive disclosure (see `disclosure-help').
-Search the elisp symbol index for defining forms (defun, defvar,
-defmacro, cl-defun, ...).  Exact match by default; pass fuzzy=t
-for substring matching.  Restrict by kind with a comma-separated
-list.  Each row carries :file + :line and can be turned into a
-`defs://<sha>/SYM' citation URI (see also `defs-index' Layer 1 for a
-slim listing).  Escalate to Layer 3 (`elisp-get-function-definition')
-once you picked the definition."
+   "Search indexed top-level definitions. Definitions inside quoted or generated forms may be absent; use nested-defun-read or nested-defun-list to inspect them. Exact match by default; pass fuzzy=t for substring matching. Restrict by kind with a comma-separated list."
    :read-only t)
 
   (anvil-server-register-tool
@@ -1979,10 +1974,7 @@ once you picked the definition."
    :layer 'core
    :server-id anvil-defs--server-id
    :description
-   "List every indexed reference of a symbol.  Filter by ref kind
-(call / quote / require / provide).  Strings and comments are
-excluded at index time, so results are false-positive free.
-1 hop for \"who calls X?\"."
+   "List indexed references in non-quoted source code. References inside quoted or generated forms may be absent; use nested-callers on a file or directory to find those uses. Filter by ref kind (call / quote / require / provide)."
    :read-only t)
 
   (anvil-server-register-tool

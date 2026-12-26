@@ -920,3 +920,10 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
 
 (provide 'anvil-defs-test)
 ;;; anvil-defs-test.el ends here
+
+(ert-deftest anvil-defs-test-nested-code-guidance ()
+  "Point users to nested tools when the index cannot see generated forms."
+  (should (string-match-p "nested-defun-read"
+                          (documentation 'anvil-defs--tool-search)))
+  (should (string-match-p "nested-callers"
+                          (documentation 'anvil-defs--tool-references))))
