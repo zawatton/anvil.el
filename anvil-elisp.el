@@ -827,9 +827,14 @@ picks up the freshest bytes."
 (defun anvil-elisp--listify-arg (value)
   "Return VALUE as a list.
 Vectors are converted to lists; nil stays nil; scalars become a
-single-element list."
+single-element list.  MCP passes every parameter as a string, so a
+string holding a JSON array, or several lines, gives several items."
   (cond
    ((null value) nil)
+   ((and (stringp value) (string-match-p "\\`[ \t\n]*\\[" value))
+    (append (json-parse-string value) nil))
+   ((and (stringp value) (string-search "\n" value))
+    (split-string value "\n" t "[ \t]+"))
    ((vectorp value) (append value nil))
    ((listp value) value)
    (t (list value))))
@@ -975,7 +980,8 @@ When FROM-START is non-nil, keep the head; otherwise keep the tail."
 
 MCP Parameters:
   files       - Required list of ERT test files to load.
-  load_path   - Optional list of `-L' directories.  Defaults to the
+  load_path   - Optional list of `-L' directories (a JSON array or
+                one per line when passed as a string).  Defaults to the
                 repo root inferred from the first file plus its `tests/'
                 directory.
   root        - Optional working directory.  Defaults to the repo root

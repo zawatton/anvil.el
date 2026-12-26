@@ -260,5 +260,13 @@ raised."
                      (plist-get res :source)))))
       (ignore-errors (fmakunbound sym)))))
 
+;; MCP passes parameters as strings; several items must still be expressible.
+(ert-deftest anvil-elisp-test-listify-arg-strings ()
+  (should (equal (anvil-elisp--listify-arg "a.el") '("a.el")))
+  (should (equal (anvil-elisp--listify-arg "[\"a\", \"b c\"]") '("a" "b c")))
+  (should (equal (anvil-elisp--listify-arg "a\n b\n") '("a" "b")))
+  (should (equal (anvil-elisp--listify-arg ["a"]) '("a")))
+  (should-not (anvil-elisp--listify-arg nil)))
+
 (provide 'anvil-elisp-test)
 ;;; anvil-elisp-test.el ends here
