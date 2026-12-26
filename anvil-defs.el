@@ -303,6 +303,7 @@ correct behavior without a per-version migration dispatcher."
 
 (defun anvil-defs--apply-ddl (db)
   "Apply DDL and additive column migrations to DB."
+  (anvil-defs--execute db "PRAGMA busy_timeout = 5000")
   (anvil-defs--execute db "PRAGMA journal_mode = WAL")
   (anvil-defs--execute db "PRAGMA foreign_keys = ON")
   (let ((stored (anvil-defs--stored-schema-version db)))
@@ -1136,19 +1137,9 @@ falls through to the emacsql stub branch."
     (let* ((job anvil-defs--active-job)
            (status (anvil-defs--read-job-status (plist-get job :status))))
       (if (eq (plist-get status :state) 'finished)
-          (condition-case err
-              (progn
-                (when anvil-defs--db
-                  (anvil-defs--close anvil-defs--db)
-                  (setq anvil-defs--db nil))
-                (rename-file (plist-get job :stage) anvil-defs-index-db-path t)
-                (setq anvil-defs--active-job
-                      (plist-put (plist-put job :state 'finished)
-                                 :result (plist-get status :result))))
-            (error
-             (setq anvil-defs--active-job
-                   (plist-put (plist-put job :state 'failed)
-                              :error (error-message-string err)))))
+          (setq anvil-defs--active-job
+                (plist-put (plist-put job :state 'finished)
+                           :result (plist-get status :result)))
         (setq anvil-defs--active-job
               (plist-put (plist-put job :state 'failed)
                          :error (or (plist-get status :error)
@@ -2177,32 +2168,23 @@ MCP Parameters:
               (process-live-p (plist-get anvil-defs--active-job :process)))
          (list :job (plist-get anvil-defs--active-job :name)
                :state 'running :already-running t)
-       (let* ((db (anvil-defs--ensure-db))
-              (_lock-check
-               (condition-case err
-                   (progn
-                     (anvil-defs--execute db "BEGIN EXCLUSIVE")
-                     (anvil-defs--execute db "ROLLBACK"))
-                 (error (error "Database is locked: %s" (error-message-string err)))))
-              (_checkpoint
-               (let ((row (car (anvil-defs--select db "PRAGMA wal_checkpoint(FULL)"))))
-                 (when (and row (> (or (car row) 0) 0))
-                   (error "Database is locked: SQLite checkpoint is busy"))))
+       ;; The worker writes the live index: WAL keeps readers going, each
+       ;; file is one transaction, and an interrupted run is resumed by mtime.
+       ;; Swapping the file in would leave other processes on a stale WAL.
+       (let* ((_ (anvil-defs--ensure-db))
               (job (format "defs-index-%x-%x" (emacs-pid) (random most-positive-fixnum)))
-              (stage (concat anvil-defs-index-db-path "." job ".tmp"))
               (status-file (expand-file-name (concat job ".status") temporary-file-directory))
               (root (file-name-directory (locate-library "anvil-defs")))
-              (form (format "(anvil-defs--run-index-child '%S %S %S)" p stage status-file))
+              (form (format "(anvil-defs--run-index-child '%S %S %S)" p
+                            (expand-file-name anvil-defs-index-db-path) status-file))
               (command (list (or (executable-find "emacs") "emacs")
                              "--batch" "-Q" "-L" root
                              "-l" (expand-file-name "anvil-defs.el" root)
                              "--eval" form)))
-         (when (file-exists-p stage) (delete-file stage))
-         (copy-file anvil-defs-index-db-path stage t)
          (anvil-defs--write-job-status status-file 'starting 0 0)
          (let ((process (make-process :name job :command command :buffer nil :noquery t)))
            (setq anvil-defs--active-job
-                 (list :name job :process process :status status-file :stage stage))
+                 (list :name job :process process :status status-file))
            (set-process-sentinel process #'anvil-defs--finish-index-job)
            (list :job job :state 'starting)))))))
 
@@ -2359,8 +2341,8 @@ count and the largest clusters.  A fast orient-yourself snapshot."
    :layer 'workflow
    :server-id anvil-defs--server-id
    :description
-   "Rebuild the defs index from scratch.  Opt-in — full rebuild
-takes seconds on a normal anvil-sized project.")
+   "Update the defs index in a background process; unchanged files are
+skipped.  Poll `defs-index-status' for :state finished.")
 
   (anvil-server-register-tool
    #'anvil-defs--tool-index-status

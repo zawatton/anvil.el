@@ -957,7 +957,7 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
        (let ((status (anvil-defs-index-status)))
          (unless (eq (plist-get status :state) 'finished) (ert-fail (format "status %S" status)))
          (should (= 1 (plist-get (plist-get status :result) :files))))))))
-(ert-deftest anvil-defs-test-rebuild-keeps-old-index-visible-until-finished ()
+(ert-deftest anvil-defs-test-rebuild-in-background-updates-the-index ()
   (anvil-defs-test--with-fixture
    (lambda (dir file)
      (anvil-defs-index-rebuild (list dir))
@@ -965,7 +965,6 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
                      (insert "\n(defun fx-index-job-new () t)\n"))
 
      (anvil-defs--tool-index-rebuild dir)
-     (should-not (anvil-defs-search "fx-index-job-new"))
      (let ((until (+ (float-time) 15)))
        (while (and anvil-defs--active-job
                    (process-live-p (plist-get anvil-defs--active-job :process))
@@ -974,20 +973,22 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
      (should (eq (plist-get (anvil-defs-index-status) :state) 'finished))
      (should (= 1 (length (anvil-defs-search "fx-index-job-new")))))))
 
-(ert-deftest anvil-defs-test-tool-rebuild-reports-locked-database ()
+(ert-deftest anvil-defs-test-tool-rebuild-keeps-the-database-file ()
+  "Other processes hold the index open in WAL mode: it is never swapped."
   (anvil-defs-test--with-fixture
    (lambda (dir _file)
-     (let ((original (symbol-function 'anvil-defs--execute)))
-       (cl-letf (((symbol-function 'anvil-defs--execute)
-                  (lambda (db sql &optional params)
-                    (if (equal sql "BEGIN EXCLUSIVE")
-                        (error "locked by fixture")
-                      (funcall original db sql params)))))
-         (let ((result (condition-case err
-                           (anvil-defs--tool-index-rebuild dir)
-                         (error (error-message-string err)))))
-           (should (or (string-match-p "Database is locked" (format "%s" result))
-                       (string-match-p "locked by fixture" (format "%s" result))))))))))
+     (anvil-defs-index-rebuild (list dir))
+     (let ((inode (lambda () (file-attribute-inode-number
+                              (file-attributes anvil-defs-index-db-path))))
+           (until (+ (float-time) 15)) before)
+       (setq before (funcall inode))
+       (anvil-defs--tool-index-rebuild dir)
+       (while (and anvil-defs--active-job
+                   (process-live-p (plist-get anvil-defs--active-job :process))
+                   (< (float-time) until))
+         (accept-process-output (plist-get anvil-defs--active-job :process) 0.1))
+       (should (eq (plist-get (anvil-defs-index-status) :state) 'finished))
+       (should (equal before (funcall inode)))))))
 (ert-deftest anvil-defs-test-search-quoted-definitions-are-marked ()
   (anvil-defs-test--with-fixture
    (lambda (dir file)
