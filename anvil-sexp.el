@@ -1465,30 +1465,67 @@ The result is bounded by MAX-CHARS (default 1800) and reports omitted rows."
                                                      (- max-chars (length suffix))))
                               suffix))))
         out))))
-(defun anvil-sexp--tool-nested-replace (file name new_form)
-  "Replace the definition of NAME in FILE by NEW_FORM and write FILE.
+(defun anvil-sexp--nested-form-label (start)
+  "Return the operator and optional name beginning at START in this buffer."
+  (save-excursion
+    (goto-char start)
+    (condition-case nil
+        (when (eq (char-after) ?\()
+          (forward-char 1)
+          (let ((head (read (current-buffer)))
+                (name (read (current-buffer))))
+            (format "%s%s" head
+                    (if (symbolp name) (format " %s" name) ""))))
+      (error nil))))
+(defun anvil-sexp--tool-nested-replace (file name new_form &optional reindent)
+  "Replace NAME in FILE with NEW_FORM, optionally reindenting it in place.
+
+REINDENT indents the replacement in the surrounding Emacs Lisp form.
+Malformed input is rejected with the first form's name and line before
+FILE is written.
 
 MCP Parameters:
   file     - Absolute path of the .el file.
   name     - Name of the function, macro or variable to replace; NAME@LINE
              among several.
-  new_form - Source text: one or more complete forms, comments allowed."
+  new_form - Source text: one or more complete forms, comments allowed.
+  reindent - Non-nil to indent the replacement at its new location."
   (anvil-server-with-error-handling
    (with-temp-buffer
      (insert new_form)
+     (emacs-lisp-mode)
      (goto-char (point-min))
      (let ((n 0))
-       (condition-case nil (while t (read (current-buffer)) (setq n (1+ n)))
-         (end-of-file
-          (with-syntax-table emacs-lisp-mode-syntax-table
-            (unless (zerop (car (syntax-ppss (point-max)))) (error "new_form has unbalanced parentheses")))))
+       (while (< (point) (point-max))
+         (skip-chars-forward " \t\r\n")
+         (forward-comment (point-max))
+         (skip-chars-forward " \t\r\n")
+         (unless (eobp)
+           (let ((start (point)))
+             (condition-case err
+                 (progn (read (current-buffer)) (setq n (1+ n)))
+               (end-of-file
+                (error "Unbalanced %s at line %d"
+                       (or (anvil-sexp--nested-form-label start) "form")
+                       (line-number-at-pos start)))
+               (error
+                (error "Malformed %s at line %d: %s"
+                       (or (anvil-sexp--nested-form-label start) "form")
+                       (line-number-at-pos start)
+                       (error-message-string err)))))))
        (when (zerop n) (error "new_form holds no form"))))
    (anvil-sexp--with-nested-file file
-     (let* ((b (anvil-sexp--nested-bounds name)) (line (line-number-at-pos (car b)))
-            (old (count-lines (car b) (cdr b))) (coding-system-for-write 'utf-8-unix))
+     (let* ((b (anvil-sexp--nested-bounds name))
+            (line (line-number-at-pos (car b)))
+            (old (count-lines (car b) (cdr b)))
+            (coding-system-for-write 'utf-8-unix))
        (goto-char (car b))
        (delete-region (car b) (cdr b))
        (insert (string-trim new_form))
+       (when reindent
+         (let ((end (point)))
+           (emacs-lisp-mode)
+           (indent-region (car b) end)))
        (let ((new (count-lines (car b) (point))))
          (write-region nil nil file nil 'silent)
          (format "replaced %s at line %d: %d lines, now %d" name line old new))))))
@@ -1651,7 +1688,7 @@ lies beyond the next definition of the same indentation.")
    :server-id anvil-sexp--server-id
    :description
    "Replace one definition by name at any depth of FILE and write FILE.
-Refuses unbalanced text, an unknown name and a name defined twice."))
+Refuses unknown or duplicate names. Unbalanced input names its first form and line. Pass reindent=t to indent NEW_FORM at its destination."))
 
 (defun anvil-sexp--unregister-tools ()
   "Remove every sexp-* MCP tool from the shared server."

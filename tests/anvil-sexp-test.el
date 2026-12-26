@@ -1120,3 +1120,25 @@ window."
             (should (string-match-p "definitions=48" result))
             (should (string-match-p "omitted=[1-9][0-9]*" result))))
       (delete-file file))))
+
+(ert-deftest anvil-sexp-test-nested-replace-error-context-and-reindent ()
+  "Name malformed forms with their line and optionally indent replacements."
+  (anvil-sexp-test--with-nested f
+    (let ((before (with-temp-buffer
+                    (insert-file-contents f)
+                    (buffer-string))))
+      (let ((err (should-error
+                  (anvil-sexp--tool-nested-replace
+                   f "a" "(defun ok () 1)\n(defun a ("))))
+        (should (string-match-p "Unbalanced defun a at line 2"
+                                (error-message-string err))))
+      (should (equal before (with-temp-buffer
+                              (insert-file-contents f)
+                              (buffer-string))))
+      (anvil-sexp--tool-nested-replace
+       f "a" "(defun a ()\n(message \"x\"))" t)
+      (with-temp-buffer
+        (insert-file-contents f)
+        (goto-char (point-min))
+        (search-forward "(defun a ()\n")
+        (should (looking-at "      (message "))))))
