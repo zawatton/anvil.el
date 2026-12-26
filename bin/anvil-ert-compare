@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Compare ERT test states across two source trees."""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+STATE_RE = re.compile(r"^\s*(passed|FAILED|skipped|SKIPPED)\s+\d+/\d+\s+(.+?)(?=\s+\(|\s+at\s|$)")
+
+
+def test_paths(tree: Path, entries: list[str]) -> list[Path]:
+    result = []
+    for entry in entries:
+        p = Path(entry)
+        if p.is_absolute():
+            try:
+                p = p.relative_to(tree)
+            except ValueError:
+                pass
+        path = p if p.is_absolute() else tree / p
+        if not path.is_file():
+            raise ValueError(f"missing ERT file in {tree.name}: {entry}")
+        result.append(path.resolve())
+    return result
+
+
+def run_tree(tree: Path, files: list[Path], timeout: int) -> tuple[dict[str, str], str, int]:
+    emacs = os.environ.get("EMACS", "emacs")
+    command = [emacs, "-Q", "--batch", "-L", str(tree), "-L", str(tree / "lisp"),
+               "-L", str(tree / "tests")]
+    command.extend(arg for file in files for arg in ("-l", str(file)))
+    command.extend(("--eval", "(progn (require 'ert) (ert-run-tests-batch-and-exit t))"))
+    completed = subprocess.run(command, cwd=tree, text=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=timeout, check=False)
+    states = {}
+    for line in completed.stdout.splitlines():
+        match = STATE_RE.match(line)
+        if match:
+            state = match.group(1).lower()
+            name = match.group(2).strip().strip("‘’'")
+            states[name] = "failed" if state == "failed" else "skipped" if state == "skipped" else "passed"
+    return states, completed.stdout, completed.returncode
+
+
+def first_difference(log: str, test: str) -> str:
+    marker = f"Test {test} condition:"
+    lines = log.splitlines()
+    for index, line in enumerate(lines):
+        if marker in line:
+            detail = []
+            for item in lines[index + 1:]:
+                if re.match(r"^\s*(?:FAILED|passed|skipped)\s+\d+/\d+|^Ran ", item):
+                    break
+                if not item.strip() and detail:
+                    break
+                if item.strip():
+                    detail.append(item.strip())
+                if len(" ".join(detail)) >= 260:
+                    break
+            return " ".join(detail)[:260] or "ERT reported a failure without condition text"
+    return "test state changed; no condition text was printed"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base_tree")
+    parser.add_argument("tree")
+    parser.add_argument("files", nargs="+", help="ERT paths, comma-separated or separate arguments")
+    parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--limit", type=int, default=12)
+    args = parser.parse_args()
+    base, tree = Path(args.base_tree).resolve(), Path(args.tree).resolve()
+    entries = [part for item in args.files for part in item.split(",") if part]
+    if not entries:
+        parser.error("at least one ERT file is required")
+    try:
+        base_files = test_paths(base, entries)
+        tree_files = test_paths(tree, entries)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            base_future = pool.submit(run_tree, base, base_files, args.timeout)
+            tree_future = pool.submit(run_tree, tree, tree_files, args.timeout)
+            base_states, base_log, base_rc = base_future.result()
+            tree_states, tree_log, tree_rc = tree_future.result()
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"anvil-ert-compare: {exc}", file=sys.stderr)
+        return 2
+    names = sorted(set(base_states) | set(tree_states))
+    changed = [name for name in names if base_states.get(name, "missing") != tree_states.get(name, "missing")]
+    if not changed:
+        print(f"0 differing tests ({len(names)} compared)")
+        return 0
+    out = [f"{len(changed)} differing tests ({len(names)} compared)"]
+    limit = max(1, min(args.limit, 50))
+    shown = 0
+    for name in changed:
+        if shown >= limit:
+            break
+        left, right = base_states.get(name, "missing"), tree_states.get(name, "missing")
+        label = name if len(name) <= 150 else name[:147] + "..."
+        row = [f"- {label}: base={left}, tree={right}"]
+        if "failed" in (left, right):
+            row.append("  first difference: " + first_difference(base_log if left == "failed" else tree_log, name))
+        if len("\n".join(out + row)) > 1600 and shown:
+            break
+        out.extend(row)
+        shown += 1
+    omitted = len(changed) - shown
+    if omitted:
+        out.append(f"{omitted} differing test(s) omitted")
+    report = "\n".join(out)
+    if len(report) > 1800:
+        report = f"{len(changed)} differing tests ({len(names)} compared)\n{len(changed)} differing test(s) omitted to stay under output limit"
+    print(report)
+    if base_rc not in (0, 1) or tree_rc not in (0, 1):
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
