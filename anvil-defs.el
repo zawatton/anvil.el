@@ -104,8 +104,11 @@
   :prefix "anvil-defs-")
 
 (defcustom anvil-defs-index-db-path
-  (expand-file-name "anvil-defs-index.db" user-emacs-directory)
-  "Path to the anvil-defs SQLite database file."
+  (or (getenv "ANVIL_DEFS_DB")
+      (expand-file-name "anvil-defs-index.db" user-emacs-directory))
+  "Path to the anvil-defs SQLite database file.
+The environment variable ANVIL_DEFS_DB sets the default, so that a source
+tree can have its own index."
   :type 'file
   :group 'anvil-defs)
 
@@ -2151,6 +2154,19 @@ MCP Parameters:
     :file-pattern (and (stringp pattern) (not (string-empty-p pattern)) pattern)
     :hotspots (anvil-defs--coerce-int hotspots 10)
     :clusters (anvil-defs--coerce-int clusters 10))))
+
+(defun anvil-defs--wait-for-index-job ()
+  "Let a running index job finish before a batch Emacs exits.
+A one-shot caller such as bin/anvil-call ends right after the answer,
+which would kill the job and leave the index empty."
+  (let ((process (plist-get anvil-defs--active-job :process))
+        (until (+ (float-time) 600)))
+    (while (and (processp process) (process-live-p process)
+                (< (float-time) until))
+      (accept-process-output process 0.2))))
+
+(when noninteractive
+  (add-hook 'kill-emacs-hook #'anvil-defs--wait-for-index-job))
 
 (defun anvil-defs--tool-index-rebuild (&optional paths)
   "Start a background defs index rebuild.

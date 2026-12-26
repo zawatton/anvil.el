@@ -29,4 +29,6 @@ else:
 o = rpc('tools/call', dict(name=a[0], arguments=args))
 if 'error' in o: sys.exit('anvil-call: ' + o['error'].get('message', '?'))
 print('\n'.join(c.get('text', '') for c in o['result'].get('content', [])))
+if a[0] == 'defs-index-rebuild' and not o['result'].get('isError'):  # the server has waited for the job
+    for c in rpc('tools/call', dict(name='defs-index-status', arguments={}))['result'].get('content', []): print(c.get('text', ''))
 sys.exit(1 if o['result'].get('isError') else 0)
