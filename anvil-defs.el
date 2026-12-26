@@ -252,7 +252,8 @@ availability (see memory feedback_sqlite_with_transaction_not_portable)."
        arity_min       INTEGER,
        arity_max       INTEGER,
        docstring_head  TEXT,
-       obsolete_p      INTEGER NOT NULL DEFAULT 0)"
+       obsolete_p      INTEGER NOT NULL DEFAULT 0,
+       quoted_p       INTEGER NOT NULL DEFAULT 0)"
 
     "CREATE INDEX IF NOT EXISTS idx_defs_name ON defs(name)"
     "CREATE INDEX IF NOT EXISTS idx_defs_file ON defs(file_id)"
@@ -301,11 +302,7 @@ correct behavior without a per-version migration dispatcher."
     (anvil-defs--execute db (format "DROP TABLE IF EXISTS %s" tbl))))
 
 (defun anvil-defs--apply-ddl (db)
-  "Apply DDL, pragmas, and schema version row to DB.
-When the stored schema version does not match
-`anvil-defs-schema-version', drop every owned table first so the
-new DDL lands on a clean slate.  Full rebuild after this is the
-user's responsibility (and cheap — sub-second on project scale)."
+  "Apply DDL and additive column migrations to DB."
   (anvil-defs--execute db "PRAGMA journal_mode = WAL")
   (anvil-defs--execute db "PRAGMA foreign_keys = ON")
   (let ((stored (anvil-defs--stored-schema-version db)))
@@ -315,6 +312,12 @@ user's responsibility (and cheap — sub-second on project scale)."
       (anvil-defs--drop-all-tables db)))
   (dolist (stmt anvil-defs--ddl)
     (anvil-defs--execute db stmt))
+  (unless (member "quoted_p"
+                  (mapcar (lambda (row) (nth 1 row))
+                          (anvil-defs--select db "PRAGMA table_info(defs)")))
+    (anvil-defs--execute db
+                         "ALTER TABLE defs ADD COLUMN quoted_p INTEGER NOT NULL DEFAULT 0")
+    (anvil-defs--execute db "UPDATE file SET mtime=-1"))
   (anvil-defs--execute
    db "INSERT OR IGNORE INTO schema_meta(version) VALUES (?)"
    (list anvil-defs-schema-version)))
@@ -863,12 +866,26 @@ for the shared ingest path."
     (_ (anvil-defs--scan-elisp-file path))))
 
 (defun anvil-defs--nested-definitions (top-starts)
-  "Return definition rows below top level in this Emacs Lisp buffer.
-That is code such as (unless (fboundp \\='f) (defun f ...)) and programs
-kept as quoted data by code generators.  TOP-STARTS lists the starts of
-the top-level forms, which the caller has already recorded."
-  (let ((tops (make-hash-table)) (rows nil))
-    (dolist (s top-starts) (puthash s t tops))
+  "Return definitions below top level, marking those inside quoted data.
+TOP-STARTS lists the starts of the top-level forms already recorded."
+  (let ((tops (make-hash-table)) (quoted-ranges nil) (rows nil))
+    (dolist (s top-starts)
+      (puthash s t tops)
+      (let ((top-end (ignore-errors (scan-sexps s 1))))
+        (when top-end
+          (let ((scan s))
+            (while (< scan top-end)
+              (goto-char scan)
+              (when (and (eq (char-after) ?')
+                         (not (nth 3 (syntax-ppss scan)))
+                         (not (nth 4 (syntax-ppss scan))))
+                (save-excursion
+                  (forward-char 1)
+                  (skip-chars-forward " \t\n" top-end)
+                  (let ((quoted-end (ignore-errors (scan-sexps (point) 1))))
+                    (when quoted-end
+                      (push (cons (point) quoted-end) quoted-ranges)))))
+              (setq scan (1+ scan)))))))
     (save-excursion
       (goto-char (point-min))
       (while (re-search-forward
@@ -882,6 +899,10 @@ the top-level forms, which the caller has already recorded."
                      (not (gethash start tops))
                      (not (nth 8 (save-excursion (syntax-ppss start)))))
             (let* ((end (ignore-errors (scan-sexps start 1)))
+                   (quoted (seq-some (lambda (range)
+                                       (and (>= start (car range))
+                                            (< start (cdr range))))
+                                     quoted-ranges))
                    (sexp (and end (ignore-errors
                                     (goto-char start) (read (current-buffer)))))
                    (arglist (and sexp (anvil-defs--arglist sexp)))
@@ -896,7 +917,7 @@ the top-level forms, which the caller has already recorded."
                             :docstring-head
                             (and sexp (anvil-defs--first-line
                                        (anvil-defs--extract-docstring sexp)))
-                            :obsolete-p 0)
+                            :obsolete-p 0 :quoted (if quoted 1 0))
                       rows))))
           (goto-char resume))))
     (nreverse rows)))
@@ -995,8 +1016,8 @@ same top-level parser."
         (anvil-defs--execute
          db
          "INSERT INTO defs(file_id,kind,name,line,end_line,
-            arity_min,arity_max,docstring_head,obsolete_p)
-          VALUES (?,?,?,?,?,?,?,?,?)"
+            arity_min,arity_max,docstring_head,obsolete_p,quoted_p)
+          VALUES (?,?,?,?,?,?,?,?,?,?)"
          (list file-id-n
                (plist-get d :kind)
                (plist-get d :name)
@@ -1005,7 +1026,8 @@ same top-level parser."
                (plist-get d :arity-min)
                (plist-get d :arity-max)
                (plist-get d :docstring-head)
-               (plist-get d :obsolete-p))))
+               (plist-get d :obsolete-p)
+               (or (plist-get d :quoted) 0))))
       (dolist (r (plist-get scan :refs))
         (anvil-defs--execute
          db
@@ -1216,7 +1238,7 @@ PLIST keys:
            (t (list kind))))
          (sql (format "SELECT d.kind, d.name, f.path, d.line, d.end_line,
                              d.arity_min, d.arity_max, d.docstring_head,
-                             d.obsolete_p
+                             d.obsolete_p, d.quoted_p
                       FROM defs d JOIN file f ON d.file_id = f.id
                       WHERE %s%s
                       ORDER BY d.name, f.path
@@ -1236,7 +1258,8 @@ PLIST keys:
                     :arity-min (nth 5 row)
                     :arity-max (nth 6 row)
                     :docstring-head (nth 7 row)
-                    :obsolete-p (nth 8 row)))
+                    :obsolete-p (nth 8 row)
+                    :quoted (= (or (nth 9 row) 0) 1)))
             (anvil-defs--select db sql params))))
 
 (defun anvil-defs-references (symbol &rest plist)
@@ -1859,9 +1882,8 @@ Returns (:totals :hotspots :cluster-count :clusters)."
         (t default)))
 
 (defun anvil-defs--tool-search (name &optional kind fuzzy limit)
-  "List indexed definitions matching NAME.
-Definitions inside quoted or generated forms may be absent; use
-`nested-defun-read' or `nested-defun-list' to inspect those forms.
+  "List indexed definitions matching NAME.  Rows include :quoted when a
+  definition is found inside a quoted form.
 
 MCP Parameters:
   name   - Symbol name (string).

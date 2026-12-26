@@ -922,8 +922,8 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
 ;;; anvil-defs-test.el ends here
 
 (ert-deftest anvil-defs-test-nested-code-guidance ()
-  "Point users to nested tools when the index cannot see generated forms."
-  (should (string-match-p "nested-defun-read"
+  "Document the quoted marker on indexed nested definitions."
+  (should (string-match-p "quoted"
                           (documentation 'anvil-defs--tool-search)))
   (should (string-match-p "nested-callers"
                           (documentation 'anvil-defs--tool-references))))
@@ -988,3 +988,17 @@ call fa1 -> fb1 (a1.el -> b1.el) joins them."
                          (error (error-message-string err)))))
            (should (or (string-match-p "Database is locked" (format "%s" result))
                        (string-match-p "locked by fixture" (format "%s" result))))))))))
+(ert-deftest anvil-defs-test-search-quoted-definitions-are-marked ()
+  (anvil-defs-test--with-fixture
+   (lambda (dir file)
+     (with-temp-file file
+       (insert-file-contents file)
+       (goto-char (point-max))
+       (insert "\n(defconst fx-unit\n  '(seq\n    (defun fx-unit-leaf (x) x)))\n"))
+     (anvil-defs-index-rebuild (list dir))
+     (let ((quoted (car (anvil-defs-search "fx-unit-leaf")))
+           (normal (car (anvil-defs-search "fx-greet"))))
+       (should quoted)
+       (should (plist-get quoted :quoted))
+       (should normal)
+       (should-not (plist-get normal :quoted))))))
