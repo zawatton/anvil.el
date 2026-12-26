@@ -1066,32 +1066,111 @@ falls through to the emacsql stub branch."
 
 ;;;; --- public API --------------------------------------------------------
 
+(defvar anvil-defs--active-job nil)
+(defvar anvil-defs--job-status-file nil)
+(defvar anvil-defs--job-progress 0)
+(defvar anvil-defs--job-total 0)
+
+(defun anvil-defs--write-job-status (file state processed total &optional result error)
+  (with-temp-file file
+    (prin1 (list :state state :processed processed :total total
+                 :result result :error error) (current-buffer))))
+
+(defun anvil-defs--read-job-status (file)
+  (when (file-readable-p file)
+    (condition-case nil
+        (with-temp-buffer
+          (insert-file-contents file)
+          (read (current-buffer)))
+      (error nil))))
+
+(defun anvil-defs--run-index-child (paths database status-file)
+  "Worker entry point for an asynchronous defs-index rebuild."
+  (let ((anvil-defs-index-db-path database)
+        (anvil-defs--db nil)
+        (anvil-defs--backend nil)
+        (anvil-defs--job-status-file status-file)
+        (anvil-defs--job-progress 0)
+        (anvil-defs--job-total (length (anvil-defs--collect-files paths))))
+    (anvil-defs--write-job-status status-file 'running 0 anvil-defs--job-total)
+    (condition-case err
+        (let ((result (anvil-defs-index-rebuild paths)))
+          (when anvil-defs--db
+            (anvil-defs--select anvil-defs--db "PRAGMA wal_checkpoint(TRUNCATE)")
+            (anvil-defs--close anvil-defs--db)
+            (setq anvil-defs--db nil))
+          (anvil-defs--write-job-status status-file 'finished
+                                        anvil-defs--job-total anvil-defs--job-total result))
+      (error
+       (when anvil-defs--db (ignore-errors (anvil-defs--close anvil-defs--db)))
+       (anvil-defs--write-job-status status-file 'failed anvil-defs--job-progress
+                                     anvil-defs--job-total nil (error-message-string err))))))
+
+(defun anvil-defs--finish-index-job (process _event)
+  (when (and anvil-defs--active-job
+             (eq process (plist-get anvil-defs--active-job :process))
+             (not (memq (plist-get anvil-defs--active-job :state) '(finished failed)))
+             (not (process-live-p process)))
+    (let* ((job anvil-defs--active-job)
+           (status (anvil-defs--read-job-status (plist-get job :status))))
+      (if (eq (plist-get status :state) 'finished)
+          (condition-case err
+              (progn
+                (when anvil-defs--db
+                  (anvil-defs--close anvil-defs--db)
+                  (setq anvil-defs--db nil))
+                (rename-file (plist-get job :stage) anvil-defs-index-db-path t)
+                (setq anvil-defs--active-job
+                      (plist-put (plist-put job :state 'finished)
+                                 :result (plist-get status :result))))
+            (error
+             (setq anvil-defs--active-job
+                   (plist-put (plist-put job :state 'failed)
+                              :error (error-message-string err)))))
+        (setq anvil-defs--active-job
+              (plist-put (plist-put job :state 'failed)
+                         :error (or (plist-get status :error)
+                                    (format "worker exited: %s" (process-exit-status process)))))))))
 (defun anvil-defs-index-rebuild (&optional paths)
-  "Re-index every .el file under PATHS (default `anvil-defs-paths').
-Returns (:files N :defs N :refs N :features N :duration-ms N)."
+  "Re-index changed .el files under PATHS without re-reading unchanged files.
+Returns counts plus :updated and :skipped file counts."
   (let* ((db (anvil-defs--ensure-db))
          (t0 (current-time))
          (files (anvil-defs--collect-files paths))
-         (totals (list :files 0 :defs 0 :refs 0 :features 0)))
-    ;; Drop everything.  File rows cascade via ON DELETE CASCADE.
-    (anvil-defs--with-transaction db
-      (anvil-defs--execute db "DELETE FROM file")
-      (anvil-defs--execute db "DELETE FROM defs")
-      (anvil-defs--execute db "DELETE FROM refs")
-      (anvil-defs--execute db "DELETE FROM features"))
+         (updated 0)
+         (skipped 0)
+         (known (mapcar (lambda (row) (car row))
+                        (anvil-defs--select db "SELECT path FROM file"))))
+    (setq anvil-defs--job-total (length files)
+          anvil-defs--job-progress 0)
+    (dolist (old known)
+      (unless (member old files)
+        (anvil-defs--execute db "DELETE FROM file WHERE path=?" (list old))))
     (dolist (f files)
-      (condition-case _
-          (let ((r (anvil-defs--ingest-file db f)))
-            (cl-incf (nth 1 totals))
-            (setcar (nthcdr 3 totals) (+ (nth 3 totals) (plist-get r :defs)))
-            (setcar (nthcdr 5 totals) (+ (nth 5 totals) (plist-get r :refs)))
-            (setcar (nthcdr 7 totals) (+ (nth 7 totals)
-                                         (plist-get r :features))))
-        (error nil)))
-    (append totals
-            (list :duration-ms (truncate (* 1000 (float-time
-                                                  (time-subtract
-                                                   (current-time) t0))))))))
+      (let ((indexed (anvil-defs--indexed-mtime db f))
+            (current (anvil-defs--current-mtime f))
+            (indexed-size (car-safe (car-safe (anvil-defs--select
+                                               db "SELECT size FROM file WHERE path=?" (list f)))))
+            (current-size (file-attribute-size (file-attributes f 'integer))))
+        (if (and indexed current (= indexed current)
+                 indexed-size current-size (= indexed-size current-size))
+            (cl-incf skipped)
+          (condition-case _
+              (progn (anvil-defs--ingest-file db f) (cl-incf updated))
+            (error nil)))
+        (cl-incf anvil-defs--job-progress)
+        (when anvil-defs--job-status-file
+          (anvil-defs--write-job-status anvil-defs--job-status-file 'running
+                                        anvil-defs--job-progress anvil-defs--job-total))))
+    (let ((count (lambda (sql)
+                   (or (car-safe (car-safe (anvil-defs--select db sql))) 0))))
+      (list :files (length files)
+            :updated updated :skipped skipped
+            :defs (funcall count "SELECT COUNT(*) FROM defs")
+            :refs (funcall count "SELECT COUNT(*) FROM refs")
+            :features (funcall count "SELECT COUNT(*) FROM features")
+            :duration-ms (truncate (* 1000 (float-time
+                                            (time-subtract (current-time) t0))))))))
 
 (defun anvil-defs-refresh-if-stale (&optional file)
   "Re-ingest FILE if its on-disk mtime is newer than the indexed mtime.
@@ -1745,16 +1824,29 @@ Returns (:totals :hotspots :cluster-count :clusters)."
                             (seq-take clusters clu-n)))))
 
 (defun anvil-defs-index-status ()
-  "Return (:db-path :files :defs :refs :features :schema-version)."
+  "Return index counts and any active rebuild progress."
+  (when (and anvil-defs--active-job
+             (not (process-live-p (plist-get anvil-defs--active-job :process))))
+    (anvil-defs--finish-index-job (plist-get anvil-defs--active-job :process) "poll"))
   (let* ((db (anvil-defs--ensure-db))
          (count (lambda (sql)
-                  (car-safe (car-safe (anvil-defs--select db sql))))))
-    (list :db-path anvil-defs-index-db-path
-          :schema-version anvil-defs-schema-version
-          :files (or (funcall count "SELECT COUNT(*) FROM file") 0)
-          :defs (or (funcall count "SELECT COUNT(*) FROM defs") 0)
-          :refs (or (funcall count "SELECT COUNT(*) FROM refs") 0)
-          :features (or (funcall count "SELECT COUNT(*) FROM features") 0))))
+                  (car-safe (car-safe (anvil-defs--select db sql)))))
+         (job anvil-defs--active-job)
+         (status (and job (anvil-defs--read-job-status (plist-get job :status)))))
+    (append
+     (list :db-path anvil-defs-index-db-path
+           :schema-version anvil-defs-schema-version
+           :files (or (funcall count "SELECT COUNT(*) FROM file") 0)
+           :defs (or (funcall count "SELECT COUNT(*) FROM defs") 0)
+           :refs (or (funcall count "SELECT COUNT(*) FROM refs") 0)
+           :features (or (funcall count "SELECT COUNT(*) FROM features") 0))
+     (when job
+       (list :job (plist-get job :name)
+             :state (or (plist-get job :state) (plist-get status :state) 'starting)
+             :processed (or (plist-get status :processed) 0)
+             :total (or (plist-get status :total) 0)
+             :error (or (plist-get job :error) (plist-get status :error))
+             :result (plist-get job :result))))))
 
 
 ;;;; --- MCP tool wrappers ------------------------------------------------
@@ -1932,7 +2024,7 @@ MCP Parameters:
     :clusters (anvil-defs--coerce-int clusters 10))))
 
 (defun anvil-defs--tool-index-rebuild (&optional paths)
-  "Rebuild the defs index.
+  "Start a background defs index rebuild.
 
 MCP Parameters:
   paths - Optional comma-separated roots.  Default: configured
@@ -1943,7 +2035,38 @@ MCP Parameters:
      (dolist (dir p)
        (unless (file-directory-p dir)
          (error "Not a directory: %s (separate several with commas)" dir)))
-     (anvil-defs-index-rebuild p))))
+     (if (and anvil-defs--active-job
+              (process-live-p (plist-get anvil-defs--active-job :process)))
+         (list :job (plist-get anvil-defs--active-job :name)
+               :state 'running :already-running t)
+       (let* ((db (anvil-defs--ensure-db))
+              (_lock-check
+               (condition-case err
+                   (progn
+                     (anvil-defs--execute db "BEGIN EXCLUSIVE")
+                     (anvil-defs--execute db "ROLLBACK"))
+                 (error (error "Database is locked: %s" (error-message-string err)))))
+              (_checkpoint
+               (let ((row (car (anvil-defs--select db "PRAGMA wal_checkpoint(FULL)"))))
+                 (when (and row (> (or (car row) 0) 0))
+                   (error "Database is locked: SQLite checkpoint is busy"))))
+              (job (format "defs-index-%x-%x" (emacs-pid) (random most-positive-fixnum)))
+              (stage (concat anvil-defs-index-db-path "." job ".tmp"))
+              (status-file (expand-file-name (concat job ".status") temporary-file-directory))
+              (root (file-name-directory (locate-library "anvil-defs")))
+              (form (format "(anvil-defs--run-index-child '%S %S %S)" p stage status-file))
+              (command (list (or (executable-find "emacs") "emacs")
+                             "--batch" "-Q" "-L" root
+                             "-l" (expand-file-name "anvil-defs.el" root)
+                             "--eval" form)))
+         (when (file-exists-p stage) (delete-file stage))
+         (copy-file anvil-defs-index-db-path stage t)
+         (anvil-defs--write-job-status status-file 'starting 0 0)
+         (let ((process (make-process :name job :command command :buffer nil :noquery t)))
+           (setq anvil-defs--active-job
+                 (list :name job :process process :status status-file :stage stage))
+           (set-process-sentinel process #'anvil-defs--finish-index-job)
+           (list :job job :state 'starting)))))))
 
 (defun anvil-defs--tool-index-status ()
   "Return (:db-path :files :defs :refs :features :schema-version).
