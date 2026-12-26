@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""anvil-gates [-j JOBS] [-t SECONDS] [-n LINES] [-o DIR] 'COMMAND' ...   run checks in parallel, show only failures.
+Each argument is one shell command.  Prints one line for all that passed, and for every failure its exit code, the lines that
+look like the reason (else the last lines) and the log's path.  Exit code 1 if any failed, 2 for wrong use."""
+import argparse, concurrent.futures, os, re, signal, subprocess, sys, tempfile, time
+p = argparse.ArgumentParser(usage=__doc__)
+p.add_argument('-j', type=int, default=os.cpu_count()); p.add_argument('-t', type=float, default=1800)
+p.add_argument('-n', type=int, default=12); p.add_argument('-o'); p.add_argument('commands', nargs='+')
+a = p.parse_args()
+out = a.o or tempfile.mkdtemp(prefix='anvil-gates-'); os.makedirs(out, exist_ok=True)
+WHY = re.compile(r'(?i)\b(error|fail(ed|ure)?|mismatch|unexpected|refused?|not found|void-|\*\*\*)')
+NOT = re.compile(r'(?i)\b(0 (errors?|fail(ed|ures?)?|unexpected)|(errors?|fail(ed|ures?)?)[ =:]+0)\b')
+def run(ic):
+    i, c = ic; log = os.path.join(out, f'{i + 1:02d}.log'); s = time.time()
+    with open(log, 'wb') as f:
+        q = subprocess.Popen(['bash', '-c', c], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        try: rc = q.wait(a.t)
+        except subprocess.TimeoutExpired:
+            os.killpg(q.pid, signal.SIGKILL); q.wait(); rc = f'timeout after {a.t:g} s'
+    return c, rc, time.time() - s, log
+with concurrent.futures.ThreadPoolExecutor(max(1, a.j)) as e: res = list(e.map(run, enumerate(a.commands)))
+ok = [r for r in res if r[1] == 0]; bad = [r for r in res if r[1] != 0]
+if ok: print(f'PASS {len(ok)}: ' + ', '.join(f'{c[:60]} ({s:.0f}s)' for c, _, s, _ in ok))
+for c, rc, s, log in bad:
+    lines = open(log, errors='replace').read().splitlines()
+    why = [l for l in lines if WHY.search(l) and not NOT.search(l)][-a.n:] or lines[-a.n:]
+    print(f'FAIL {c[:100]} (rc {rc}, {s:.0f}s) {log}'); print('\n'.join('  ' + l[:200] for l in why))
+sys.exit(1 if bad else 0)
