@@ -1773,7 +1773,7 @@ Definitions inside quoted or generated forms may be absent; use
 
 MCP Parameters:
   name   - Symbol name (string).
-  kind   - Optional comma-separated kind filter, e.g. "defun,cl-defun".
+  kind   - Optional comma-separated kind filter, e.g. \"defun,cl-defun\".
   fuzzy  - Non-nil truthy string enables LIKE %NAME% matching.
   limit  - Maximum rows (string or integer); default 50."
   (anvil-server-with-error-handling
@@ -1792,7 +1792,7 @@ References inside quoted or generated forms may be absent; use
 
 MCP Parameters:
   symbol - Symbol name (string).
-  kind   - Optional comma-separated ref.kind filter, e.g. "call,quote".
+  kind   - Optional comma-separated ref.kind filter, e.g. \"call,quote\".
   limit  - Maximum rows; default 500."
   (anvil-server-with-error-handling
    (let ((k (and (stringp kind) (not (string-empty-p kind))
