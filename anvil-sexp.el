@@ -1328,6 +1328,56 @@ MCP Parameters:
        (format "%s:%d-%d\n%s" file (line-number-at-pos (car b)) (line-number-at-pos (cdr b))
                (buffer-substring-no-properties (car b) (cdr b)))))))
 
+(defun anvil-sexp--nested-owner (indent)
+  "Name of the definition around point whose line is indented less than INDENT."
+  (save-excursion
+    (let ((re "^\\([ \t]*\\)[`']*(\\(?:cl-\\)?def[a-z-]+[ \t]+'?\\(\\_<.+?\\_>\\)") owner)
+      (while (and (null owner) (> indent 0) (re-search-backward re nil t))
+        (when (< (string-width (match-string 1)) indent)
+          (setq owner (match-string-no-properties 2))))
+      owner)))
+
+(defun anvil-sexp--nested-callers-in (file name)
+  "Lines `FILE:LINE OWNER: TEXT' of the uses of NAME in FILE."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (with-syntax-table emacs-lisp-mode-syntax-table
+      (let ((re (format "\\_<%s\\_>" (regexp-quote name))) (indent-tabs-mode nil) lines)
+        (while (re-search-forward re nil t)
+          (let* ((at (match-beginning 0)) (bol (line-beginning-position))
+                 (text (string-trim (buffer-substring-no-properties bol (line-end-position)))))
+            (unless (or (nth 4 (parse-partial-sexp bol at))
+                        (string-match-p (format "\\`[`']*(\\(?:cl-\\)?def[a-z-]+[ \t]+'?%s\\_>" (regexp-quote name)) text))
+              (goto-char bol)
+              (push (format "%s:%d %s: %s" file (line-number-at-pos)
+                            (or (and (string-match "\\`[`']*(\\(?:cl-\\)?def[a-z-]+[ \t]+'?\\([^ \t()]+\\)" text)
+                                     (match-string 1 text))
+                                (anvil-sexp--nested-owner (current-indentation)) "-")
+                            (truncate-string-to-width text 140))
+                    lines))
+            (goto-char at)
+            (forward-line 1)))
+        (nreverse lines)))))
+
+(defun anvil-sexp--tool-nested-callers (file name)
+  "List the uses of NAME in FILE with the definition that holds each.
+
+MCP Parameters:
+  file - Absolute path of the .el file, or of a directory to search.
+  name - Name of the function, macro or variable."
+  (anvil-server-with-error-handling
+   (let* ((files (if (file-directory-p file)
+                     (directory-files-recursively
+                      file "\\`[^.].*\\.el\\'" nil
+                      (lambda (d) (not (member (file-name-nondirectory d)
+                                               '(".git" "target" "node_modules")))))
+                   (if (file-readable-p file) (list file) (error "Cannot read %s" file))))
+          (lines (mapcan (lambda (f) (anvil-sexp--nested-callers-in f name)) files))
+          (n (length lines)))
+     (concat (format "%d uses of %s\n" n name)
+             (mapconcat #'identity (seq-take lines 200) "\n")
+             (if (> n 200) (format "\n... %d more" (- n 200)) "")))))
+
 (defun anvil-sexp--tool-nested-replace (file name new_form)
   "Replace the definition of NAME in FILE by NEW_FORM and write FILE.
 
@@ -1474,6 +1524,19 @@ sexp-* tools cannot see.  FILE may be a directory: its .el files are
 searched.  Returns FILE:START-END and the text.")
 
   (anvil-server-register-tool
+   (anvil-server-encode-handler #'anvil-sexp--tool-nested-callers)
+   :id "nested-callers"
+   :intent '(code-extract structure)
+   :layer 'core
+   :server-id anvil-sexp--server-id
+   :read-only t
+   :description
+   "List every use of a name below FILE (a file or a directory) as
+FILE:LINE OWNER: TEXT, where OWNER is the innermost definition holding
+it, also inside quoted code of a generator; comments and the definition
+itself are left out.")
+
+  (anvil-server-register-tool
    (anvil-server-encode-handler #'anvil-sexp--tool-nested-check)
    :id "nested-parens-check"
    :intent '(code-extract structure)
@@ -1506,7 +1569,8 @@ Refuses unbalanced text, an unknown name and a name defined twice."))
                 "sexp-replace-call"
                 "nested-defun-read"
                 "nested-defun-replace"
-                "nested-parens-check"))
+                "nested-parens-check"
+                "nested-callers"))
     (anvil-server-unregister-tool id anvil-sexp--server-id)))
 
 ;;;###autoload

@@ -1021,6 +1021,20 @@ window."
     (should-error (anvil-sexp--tool-nested-read f "none"))
     (should-error (anvil-sexp--tool-nested-read f "twice"))))
 
+;; Owners are the innermost definitions, also in quoted data; comments and
+;; the definition itself do not count, a longer name is another name.
+(ert-deftest anvil-sexp-test-nested-callers ()
+  (let ((f (make-temp-file "anvil-callers" nil ".el"
+                           "(defconst unit\n  '(seq\n    (defun leaf (x) x)\n    ;; leaf in a comment\n    (defun user (y)\n      (leaf y))\n    (defun other (y) (leaf-2 y))))\n(defun top ()\n  (list 'leaf))\n(leaf 1)\n(defun line () (leaf 2))\n")))
+    (unwind-protect
+        (let ((lines (cdr (split-string (anvil-sexp--tool-nested-callers f "leaf") "\n"))))
+          (should (equal (mapcar (lambda (l) (string-remove-prefix f l)) lines)
+                         '(":6 user: (leaf y))" ":9 top: (list 'leaf))" ":10 -: (leaf 1)"
+                           ":11 line: (defun line () (leaf 2))")))
+          (should (string-prefix-p "0 uses" (anvil-sexp--tool-nested-callers f "none")))
+          (should-error (anvil-sexp--tool-nested-callers (concat f ".no") "leaf")))
+      (delete-file f))))
+
 (ert-deftest anvil-sexp-test-nested-replace ()
   (anvil-sexp-test--with-nested f
     (let ((text (lambda () (with-temp-buffer (insert-file-contents f) (buffer-string)))))
