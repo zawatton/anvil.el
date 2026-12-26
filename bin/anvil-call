@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""anvil-call TOOL [key=value ... | key=@FILE | '{JSON}']   one anvil tool from a shell; key=- reads standard input.
+anvil-call --list [TOOL]   names, or one tool's description and parameters."""
+import json, os, subprocess, sys
+def rpc(m, p):
+    here = os.path.dirname(os.path.realpath(__file__))
+    q = [dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='anvil-call', version='1'))),
+         dict(jsonrpc='2.0', id=2, method=m, params=p)]
+    r = subprocess.run([here + '/anvil-batch-stdio'], input='\n'.join(map(json.dumps, q)) + '\n', stdout=subprocess.PIPE, text=True)
+    for l in r.stdout.splitlines():
+        try: o = json.loads(l)
+        except ValueError: continue
+        if o.get('id') == 2: return o
+    sys.exit('anvil-call: no answer from the server (see /tmp/anvil-batch-stdio.err)')
+a = sys.argv[1:]
+if not a or a[0] in ('-h', '--help'): sys.exit(__doc__)
+if a[0] == '--list':
+    for t in rpc('tools/list', {})['result']['tools']:
+        if len(a) == 1: print(t['name'])
+        elif t['name'] == a[1]: print(t['description'], json.dumps(t['inputSchema'], indent=1), sep='\n')
+    sys.exit(0)
+if len(a) == 2 and a[1].startswith('{'): args = json.loads(a[1])
+else:
+    args = {}
+    for x in a[1:]:
+        k, s, v = x.partition('=')
+        if not s: sys.exit(f'anvil-call: {x}: want key=value')
+        args[k] = sys.stdin.read() if v == '-' else open(v[1:], encoding='utf-8').read() if v.startswith('@') else v
+o = rpc('tools/call', dict(name=a[0], arguments=args))
+if 'error' in o: sys.exit('anvil-call: ' + o['error'].get('message', '?'))
+print('\n'.join(c.get('text', '') for c in o['result'].get('content', [])))
+sys.exit(1 if o['result'].get('isError') else 0)

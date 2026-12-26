@@ -1,0 +1,5 @@
+#!/bin/bash
+# anvil-batch-stdio: the edit, search and Elisp tools as an MCP server over stdio in a batch Emacs (no daemon).
+# ANVIL_EMACS: the emacs to run.  ANVIL_BATCH_MODULES: space-separated modules.
+D=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+exec "${ANVIL_EMACS:-emacs}" -Q --batch -L "$D" --eval "(progn (setq load-prefer-newer t make-backup-files nil create-lockfiles nil) (require (quote anvil-server-commands)) (dolist (m (quote (${ANVIL_BATCH_MODULES:-file defs sexp elisp}))) (require (intern (format \"anvil-%s\" m))) (funcall (intern (format \"anvil-%s-enable\" m)))))" --eval "(anvil-server-run-batch-stdio \"emacs-eval\")" 2>>"${TMPDIR:-/tmp}/anvil-batch-stdio.err"
