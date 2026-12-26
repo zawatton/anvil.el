@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""anvil-golden [--check] FILE -- COMMAND
+Run COMMAND twice in a clean, fixed locale, timezone, HOME, and unrelated
+directory. Refuse unstable or identifying output; write it, or compare only."""
+import argparse, getpass, os, shlex, socket, subprocess, sys, tempfile
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--check', action='store_true', help='compare without writing')
+p.add_argument('file')
+p.add_argument('command', nargs=argparse.REMAINDER)
+a = p.parse_args()
+if a.command and a.command[0] == '--': a.command = a.command[1:]
+if not a.command or not a.command[0]: p.error('COMMAND is required after --')
+
+def brief(label, data):
+    text = data.decode('utf-8', 'backslashreplace')
+    limit = 1000
+    clipped = text[:limit]
+    omitted = len(text) - len(clipped)
+    sys.stdout.write(f'{label}: {clipped}')
+    if omitted: sys.stdout.write(f'\n[{omitted} characters omitted]\n')
+    if text and not text.endswith('\n'): sys.stdout.write('\n')
+
+with tempfile.TemporaryDirectory(prefix='anvil-golden-') as temp:
+    home, cwd = os.path.join(temp, 'home'), os.path.join(temp, 'elsewhere')
+    os.mkdir(home); os.mkdir(cwd)
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LC_ALL': 'C.UTF-8',
+           'LANG': 'C.UTF-8', 'TZ': 'UTC', 'HOME': home}
+    outputs = []
+    for _ in range(2):
+        try:
+            q = subprocess.Popen(shlex.join(a.command), cwd=cwd, env=env, shell=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            data, _ = q.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            q.kill(); q.communicate()
+            sys.exit('anvil-golden: command timed out')
+        if q.returncode:
+            sys.exit(f'anvil-golden: command exited {q.returncode}')
+        outputs.append(data)
+        forbidden = [home.encode(), temp.encode(), getpass.getuser().encode(),
+                     socket.gethostname().encode(), socket.gethostname().split('.')[0].encode(),
+                     str(os.getpid()).encode(), str(q.pid).encode()]
+        forbidden = [x for x in forbidden if x]
+        if any(x in data for x in forbidden):
+            sys.exit('anvil-golden: output contains identifying or temporary data')
+    if outputs[0] != outputs[1]:
+        brief('anvil-golden: runs differ; first output', outputs[0])
+        sys.exit(1)
+
+if a.check:
+    try: expected = open(a.file, 'rb').read()
+    except OSError as e: sys.exit(f'anvil-golden: {e}')
+    if expected != outputs[0]:
+        brief('anvil-golden: golden differs; actual output', outputs[0])
+        sys.exit(1)
+    print(f'anvil-golden: matches ({len(expected)} bytes; {len(expected)} output bytes not printed)')
+else:
+    with open(a.file, 'wb') as f: f.write(outputs[0])
+    print(f'anvil-golden: wrote {a.file} ({len(outputs[0])} bytes; {len(outputs[0])} output bytes not printed)')
