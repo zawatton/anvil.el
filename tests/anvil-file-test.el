@@ -1560,3 +1560,15 @@ Uses a fixture whose target line is already on disk so no write fires."
        (should (equal (anvil-file-test--read path) "second\n"))))))
 
 ;;; anvil-file-test.el ends here
+
+(ert-deftest anvil-file-test-read-regexp-tool-returns-context ()
+  "The regexp read tool returns matching line and context."
+  (anvil-file-test--with-tmp
+   "one\nneedle two\nthree\n"
+   (lambda (path)
+     (let* ((matches (car (read-from-string
+                          (anvil-file--tool-read-regexp path "needle" "1"))))
+            (match (car matches)))
+       (should (= (plist-get match :line) 2))
+       (should (equal (plist-get match :match) "needle"))
+       (should (equal (plist-get match :context) "one\nneedle two\nthree"))))))

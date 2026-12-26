@@ -433,7 +433,7 @@ Looks at the third element for defun-likes, fourth for defvar-likes.
 Delegates to `nelisp-defs-index--extract-docstring' when available."
   (if (fboundp 'nelisp-defs-index--extract-docstring)
       (nelisp-defs-index--extract-docstring sexp)
-    (when (consp sexp)
+    (when (proper-list-p sexp)
       (let ((op (car sexp))
             (rest (cddr sexp)))
         (cond
@@ -1155,6 +1155,7 @@ Returns counts plus :updated and :skipped file counts."
          (files (anvil-defs--collect-files paths))
          (updated 0)
          (skipped 0)
+         (failed nil)
          (known (mapcar (lambda (row) (car row))
                         (anvil-defs--select db "SELECT path FROM file"))))
     (setq anvil-defs--job-total (length files)
@@ -1171,9 +1172,11 @@ Returns counts plus :updated and :skipped file counts."
         (if (and indexed current (= indexed current)
                  indexed-size current-size (= indexed-size current-size))
             (cl-incf skipped)
-          (condition-case _
+          (condition-case err
               (progn (anvil-defs--ingest-file db f) (cl-incf updated))
-            (error nil)))
+            ;; A file that is silently left out looks like one with no
+            ;; definitions, so name it in the result.
+            (error (push (cons f (error-message-string err)) failed))))
         (cl-incf anvil-defs--job-progress)
         (when anvil-defs--job-status-file
           (anvil-defs--write-job-status anvil-defs--job-status-file 'running
@@ -1182,6 +1185,7 @@ Returns counts plus :updated and :skipped file counts."
                    (or (car-safe (car-safe (anvil-defs--select db sql))) 0))))
       (list :files (length files)
             :updated updated :skipped skipped
+            :failed (nreverse failed)
             :defs (funcall count "SELECT COUNT(*) FROM defs")
             :refs (funcall count "SELECT COUNT(*) FROM refs")
             :features (funcall count "SELECT COUNT(*) FROM features")
@@ -1261,10 +1265,12 @@ PLIST keys:
 PLIST keys:
   :kind  - string, symbol, or list to filter ref.kind (call / quote /
            require / provide)
+  :file  - string; only references in files whose path contains it
   :limit - integer, default 500"
   (let* ((db (anvil-defs--ensure-db))
          (name (if (symbolp symbol) (symbol-name symbol) symbol))
          (kind (plist-get plist :kind))
+         (file (plist-get plist :file))
          (limit (or (plist-get plist :limit) 500))
          (kind-sql
           (cond
@@ -1283,11 +1289,13 @@ PLIST keys:
            (t (list kind))))
          (sql (format "SELECT f.path, r.line, r.context, r.kind, r.name
                       FROM refs r JOIN file f ON r.file_id = f.id
-                      WHERE r.name = ?%s
+                      WHERE r.name = ?%s%s
                       ORDER BY f.path, r.line
                       LIMIT ?"
-                      (or kind-sql "")))
-         (params (append (list name) kind-params (list limit))))
+                      (or kind-sql "")
+                      (if file " AND instr(f.path, ?) > 0" "")))
+         (params (append (list name) kind-params
+                         (and file (list file)) (list limit))))
     (mapcar (lambda (row)
               (list :name (nth 4 row)
                     :file (nth 0 row)
@@ -1295,6 +1303,48 @@ PLIST keys:
                     :context (nth 2 row)
                     :kind (nth 3 row)))
             (anvil-defs--select db sql params))))
+
+(defun anvil-defs-grep (regexp &rest plist)
+  "Return the lines of indexed files that match REGEXP.
+This finds what the definition and reference tables do not hold, such
+as a string literal in a quoted table.  PLIST keys:
+  :path  - substring that the file name must contain
+  :limit - integer, default 100"
+  (let ((db (anvil-defs--ensure-db))
+        (path (plist-get plist :path))
+        (limit (or (plist-get plist :limit) 100))
+        (count 0)
+        hits)
+    (dolist (row (anvil-defs--select db "SELECT id, path FROM file ORDER BY path"))
+      (let ((id (nth 0 row)) (file (nth 1 row)))
+        (when (and (< count limit)
+                   (or (null path) (string-match-p (regexp-quote path) file))
+                   (file-readable-p file))
+          (with-temp-buffer
+            (insert-file-contents file)
+            (let ((case-fold-search nil) (line 1) (from (point-min)))
+              (while (and (< count limit) (not (eobp))
+                          (re-search-forward regexp nil t))
+                (goto-char (match-beginning 0))
+                (setq line (+ line (count-lines from (line-beginning-position)))
+                      from (line-beginning-position))
+                (push (list :file file
+                            :line line
+                            :context (caar (anvil-defs--select
+                                            db "SELECT name FROM defs
+                                                WHERE file_id = ? AND line <= ? AND end_line >= ?
+                                                ORDER BY line DESC LIMIT 1"
+                                            (list id line line)))
+                            :text (truncate-string-to-width
+                                   (string-trim
+                                    (buffer-substring-no-properties
+                                     from (line-end-position)))
+                                   160))
+                      hits)
+                (setq count (1+ count))
+                ;; One hit a line.
+                (forward-line 1)))))))
+    (nreverse hits)))
 
 (defun anvil-defs-signature (symbol)
   "Return a signature plist for SYMBOL, or nil if not indexed.
@@ -2009,7 +2059,7 @@ MCP Parameters:
                         :fuzzy (anvil-sexp--truthy fuzzy)
                         :limit (anvil-defs--coerce-int limit 50)))))
 
-(defun anvil-defs--tool-references (symbol &optional kind limit)
+(defun anvil-defs--tool-references (symbol &optional kind limit file)
   "List indexed references of SYMBOL.
 References inside quoted or generated forms may be absent; use
 `nested-callers' on a file or directory to find those uses.
@@ -2017,13 +2067,33 @@ References inside quoted or generated forms may be absent; use
 MCP Parameters:
   symbol - Symbol name (string).
   kind   - Optional comma-separated ref.kind filter, e.g. \"call,quote\".
-  limit  - Maximum rows; default 500."
+  limit  - Maximum rows; default 500.
+  file   - Optional substring of the file path, e.g. \"nemacs-main.el\" or
+           \"/packages/\"."
   (anvil-server-with-error-handling
    (let ((k (and (stringp kind) (not (string-empty-p kind))
                  (split-string kind "[ ,]+" t))))
-     (anvil-defs-references symbol
-                            :kind k
-                            :limit (anvil-defs--coerce-int limit 500)))))
+     (or (anvil-defs-references symbol
+                                :kind k
+                                :file (and (stringp file)
+                                           (not (string-empty-p file))
+                                           file)
+                                :limit (anvil-defs--coerce-int limit 500))
+         ;; An empty answer reads as "unused"; say what it leaves out.
+         (format "No indexed reference to %s.  Quoted and generated forms are not \
+indexed: search them with nested-callers on a file or directory." symbol)))))
+
+(defun anvil-defs--tool-grep (regexp &optional path limit)
+  "Search the text of the indexed files.
+
+MCP Parameters:
+  regexp - Emacs regular expression, matched line by line.
+  path   - Optional substring that the file name must contain.
+  limit  - Maximum rows (string or integer); default 100."
+  (anvil-server-with-error-handling
+   (anvil-defs-grep regexp
+                    :path (and (stringp path) (not (string-empty-p path)) path)
+                    :limit (anvil-defs--coerce-int limit 100))))
 
 (defun anvil-defs--tool-signature (symbol)
   "Return signature metadata for SYMBOL (:name :kind :arity-min :arity-max).
@@ -2227,6 +2297,16 @@ MCP Parameters: (none)"
    :read-only t)
 
   (anvil-server-register-tool
+   #'anvil-defs--tool-grep
+   :id "defs-grep"
+   :intent '(elisp-read)
+   :layer 'core
+   :server-id anvil-defs--server-id
+   :description
+   "Search the text of the indexed files by regexp, e.g. for a string literal in a quoted table. Each hit names the enclosing definition."
+   :read-only t)
+
+  (anvil-server-register-tool
    #'anvil-defs--tool-definition-order
    :id "defs-winner"
    :intent '(elisp-read)
@@ -2243,7 +2323,7 @@ MCP Parameters: (none)"
    :layer 'core
    :server-id anvil-defs--server-id
    :description
-   "List indexed references in non-quoted source code. References inside quoted or generated forms may be absent; use nested-callers on a file or directory to find those uses. Filter by ref kind (call / quote / require / provide)."
+   "List indexed references in non-quoted source code. References inside quoted or generated forms may be absent; use nested-callers on a file or directory to find those uses. Filter by ref kind (call / quote / require / provide) and by a substring of the file path."
    :read-only t)
 
   (anvil-server-register-tool
@@ -2374,6 +2454,7 @@ feature counts.  Fast."
 (defun anvil-defs--unregister-tools ()
   "Remove every defs-* MCP tool."
   (dolist (id '("defs-search"
+                "defs-grep"
                 "defs-references"
                 "defs-signature"
                 "defs-who-requires"

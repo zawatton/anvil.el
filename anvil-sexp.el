@@ -1322,7 +1322,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
   (let* ((line (and (string-match "\\`\\(.+\\)@\\([0-9]+\\)\\'" name)
                     (string-to-number (match-string 2 name))))
          (name (if line (match-string 1 name) name))
-         (re (format "^[ \t]*[`',]*\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\)\\_>" (regexp-quote name))) found)
+         (re (format "^[ \t]*[`',]*\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|ert-deftest\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\)\\_>" (regexp-quote name))) found)
     (goto-char (point-min))
     (while (re-search-forward re nil t)
       (let ((s (match-beginning 1)))
@@ -1350,7 +1350,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
 (defun anvil-sexp--nested-file (file name)
   "Return FILE, or when it is a directory the one .el file below it defining NAME."
   (if (not (file-directory-p file)) file
-    (let ((re (format "(\\(?:cl-\\)?def[a-z-]+[ \t]+'?%s\\_>"
+    (let ((re (format "(\\(?:cl-\\|ert-\\)?def[a-z-]+[ \t]+'?%s\\_>"
                       (regexp-quote (replace-regexp-in-string "@[0-9]+\\'" "" name))))
           (found nil))
       (dolist (f (directory-files-recursively
@@ -1400,7 +1400,9 @@ MCP Parameters:
                                    (goto-char (scan-sexps (point) 1)))
 				 t)
 			(error (point)))))
-           (when (and (integerp whole) (null bad))
+           ;; An extra closer stays invisible to the indentation test: report it too.
+           (when (and (integerp whole)
+                      (or (null bad) (eq (char-after whole) ?\))))
              (let ((owner (car (last (seq-filter (lambda (d) (<= (car d) whole)) all-defs)))))
                (push (format "line %d, column %d: unmatched parenthesis inside %s"
                              (line-number-at-pos whole)
@@ -1412,18 +1414,27 @@ MCP Parameters:
                               "unbalanced:\n")
                             (string-join (seq-take (nreverse bad) 10) "\n"))))))))))
 
-(defun anvil-sexp--tool-nested-read (file name)
+(defun anvil-sexp--tool-nested-read (file name &optional out)
   "Return the definition of NAME in FILE, also inside a quoted native unit.
 
 MCP Parameters:
   file - Absolute path of the .el file, or of a directory to search.
-  name - Name of the function, macro or variable; NAME@LINE among several."
+  name - Name of the function, macro or variable; NAME@LINE among several.
+  out  - Optional file to write the definition to, under a lexical-binding
+         cookie, so that it can be loaded alone into a runtime."
   (anvil-server-with-error-handling
    (setq file (anvil-sexp--nested-file file name))
    (anvil-sexp--with-nested-file file
-     (let ((b (anvil-sexp--nested-bounds name)))
-       (format "%s:%d-%d\n%s" file (line-number-at-pos (car b)) (line-number-at-pos (cdr b))
-               (buffer-substring-no-properties (car b) (cdr b)))))))
+     (let* ((b (anvil-sexp--nested-bounds name))
+            (text (buffer-substring-no-properties (car b) (cdr b)))
+            (where (format "%s:%d-%d" file (line-number-at-pos (car b))
+                           (line-number-at-pos (cdr b)))))
+       (if (or (null out) (equal out ""))
+           (concat where "\n" text)
+         (let ((coding-system-for-write 'utf-8-unix))
+           (write-region (concat ";; -*- lexical-binding: t; -*-\n" text "\n")
+                         nil out nil 'silent))
+         (concat where " written to " out))))))
 
 (defun anvil-sexp--nested-owner (indent)
   "Name of the definition around point whose line is indented less than INDENT."
@@ -1489,7 +1500,7 @@ MCP Parameters:
                      (lambda (d) (not (member (file-name-nondirectory d)
                                               '(".git" "target" "node_modules")))))
                   (list file)))
-         (re (format "\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\_>\\)"
+         (re (format "\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|ert-deftest\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\_>\\)"
                      (regexp-quote name)))
          rows first-body (all-equal t))
     (dolist (path files)

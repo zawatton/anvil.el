@@ -1563,6 +1563,20 @@ MCP Parameters:
                  (anvil-file--read-normalize-uri-args path nil nil)))
       (format "%S" (anvil-file-read-delta p reset)))))
 
+(defun anvil-file--tool-read-regexp (path pattern &optional context)
+  "Search PATH for PATTERN and return matching lines with optional CONTEXT.
+
+MCP Parameters:
+  path - Absolute path to a text file
+  pattern - Emacs regular expression to search for
+  context - Number of surrounding lines to include (optional, default 0)"
+  (anvil-server-with-error-handling
+    (let ((ctx (cond ((null context) 0)
+                     ((numberp context) context)
+                     ((stringp context) (string-to-number context))
+                     (t (error "context must be a nonnegative integer")))))
+      (format "%S" (anvil-file-read-regexp path pattern (max 0 ctx))))))
+
 (defun anvil-file--tool-append (path content)
   "Append CONTENT to end of file at PATH.
 
@@ -2869,6 +2883,16 @@ new hash and the base hash.  Callers apply the diff to their previously
 received full content; when uncertain, pass reset=true to force a fresh
 full baseline.  Oversized files fall back to full mode and are not
 cached."
+   :read-only t
+   :server-id anvil-file--server-id)
+
+  (anvil-server-register-tool
+   #'anvil-file--tool-read-regexp
+   :id "file-read-regexp"
+   :intent '(file-read search)
+   :layer 'core
+   :description
+   "Search a single text file for an Emacs regular expression. Return each match, its 1-based line, and context lines."
    :read-only t
    :server-id anvil-file--server-id)
 
