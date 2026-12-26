@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""anvil-rowdiff [-n ROWS] [-t SECONDS] A B   compare two outputs line by line, by bytes; show only the rows that differ.
+A and B are files, or shell commands written as '!COMMAND'.  Exit code 0 equal, 1 different, 2 wrong use or a command failed."""
+import argparse, difflib, os, subprocess, sys
+p = argparse.ArgumentParser(usage=__doc__)
+p.add_argument('-n', type=int, default=10); p.add_argument('-t', type=float, default=300); p.add_argument('a'); p.add_argument('b')
+a = p.parse_args(); bad = 0
+def get(x):
+    global bad
+    if not x.startswith('!'): return open(x, 'rb').read().splitlines()
+    try: r = subprocess.run(['bash', '-c', x[1:]], stdin=subprocess.DEVNULL, capture_output=True, timeout=a.t)
+    except subprocess.TimeoutExpired: print(f'TIMEOUT {x[1:80]}'); bad = 1; return []
+    if r.returncode: bad = 1; print(f'rc {r.returncode}: {x[1:80]}: ' + r.stderr.decode('utf-8', 'backslashreplace').strip()[-300:])
+    return r.stdout.splitlines()
+A, B = get(a.a), get(a.b); show = lambda l: l.decode('utf-8', 'backslashreplace')[:300]; n = 0
+for op, i, j, k, m in difflib.SequenceMatcher(None, A, B, autojunk=False).get_opcodes() if A != B else []:
+    if op == 'equal': continue
+    for x in range(max(j - i, m - k)):
+        n += 1
+        if n <= a.n:
+            if i + x < j: print(f'A{i + x + 1}: {show(A[i + x])}')
+            if k + x < m: print(f'B{k + x + 1}: {show(B[k + x])}')
+print(f'{len(A)} and {len(B)} rows, {n} differ' + (f' ({n - a.n} not shown)' if n > a.n else ''))
+sys.exit(2 if bad else 1 if n else 0)
