@@ -1199,7 +1199,7 @@ window."
               (insert "(defun old-name () 1)\n")))
           (let ((result (anvil-sexp--tool-rename-across-files
                          "old-name" "new-name" dir nil nil 180)))
-            (should (<= (length result) limit))
+            (should (<= (length result) 180))
             (should (string-match-p "45 hits across 45 files" result))
             (should (string-match-p "omitted-files=[1-9][0-9]*" result))))
       (delete-directory dir t))))
