@@ -2,7 +2,7 @@
 """anvil-golden [--check] FILE -- COMMAND
 Run COMMAND twice in a clean, fixed locale, timezone, HOME, and unrelated
 directory. Refuse unstable or identifying output; write it, or compare only."""
-import argparse, getpass, os, shlex, socket, subprocess, sys, tempfile
+import argparse, getpass, os, re, shlex, socket, subprocess, sys, tempfile
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--check', action='store_true', help='compare without writing')
@@ -38,11 +38,10 @@ with tempfile.TemporaryDirectory(prefix='anvil-golden-') as temp:
         if q.returncode:
             sys.exit(f'anvil-golden: command exited {q.returncode}')
         outputs.append(data)
-        forbidden = [home.encode(), temp.encode(), getpass.getuser().encode(),
-                     socket.gethostname().encode(), socket.gethostname().split('.')[0].encode(),
-                     str(os.getpid()).encode(), str(q.pid).encode()]
-        forbidden = [x for x in forbidden if x]
-        if any(x in data for x in forbidden):
+        # Whole words only, and not `root' (root-window).  Two runs that differ show process ids.
+        words = {getpass.getuser(), socket.gethostname(), socket.gethostname().split('.')[0]} - {'', 'root', 'localhost'}
+        if temp.encode() in data or any(
+                re.search(rb'(?<![\w-])' + re.escape(w.encode()) + rb'(?![\w-])', data) for w in words):
             sys.exit('anvil-golden: output contains identifying or temporary data')
     if outputs[0] != outputs[1]:
         brief('anvil-golden: runs differ; first output', outputs[0])

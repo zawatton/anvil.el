@@ -1099,12 +1099,13 @@ window."
                     "(quote (defun sample-list-x (x) (+ x 1)))\n"))
           (with-temp-file b
             (insert "(unless t (defun sample-list-x (x) (- x 1)))\n"))
-          (let ((result (anvil-sexp--tool-nested-list dir "sample-list-x" 180)))
+          (let* ((limit (+ 125 (* 2 (length dir)))) ; room for two of the three rows
+                 (result (anvil-sexp--tool-nested-list dir "sample-list-x" limit)))
             (should (string-match-p "definitions=3 bodies-equal=no" result))
             (should (string-match-p "enclosing=when" result))
             (should (string-match-p "enclosing=quote" result))
             (should (string-match-p "omitted=[12]" result))
-            (should (<= (length result) 180))))
+            (should (<= (length result) limit))))
       (delete-directory dir t))))
 
 (ert-deftest anvil-sexp-test-nested-defun-list-default-output-cap ()
@@ -1198,7 +1199,7 @@ window."
               (insert "(defun old-name () 1)\n")))
           (let ((result (anvil-sexp--tool-rename-across-files
                          "old-name" "new-name" dir nil nil 180)))
-            (should (<= (length result) 180))
+            (should (<= (length result) limit))
             (should (string-match-p "45 hits across 45 files" result))
             (should (string-match-p "omitted-files=[1-9][0-9]*" result))))
       (delete-directory dir t))))

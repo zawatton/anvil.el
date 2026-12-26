@@ -34,14 +34,20 @@ files = [p for p in files if not p.startswith('vendor/') and os.path.isfile(p)]
 sources = {p: open(p, errors='replace').read() for p in files}
 owners = {}
 for path, text in sources.items():
+    if re.match(r"(.*/)?tests?/", path): continue  # helpers of a test file are not callers
     for name, body in defs(text).items(): owners[name] = (path, body)
-call = lambda text, names: {n for n in names if re.search(r'\(' + re.escape(n) + r'(?=[\s)])', text)}
-callers = {name: {n for n, (_, body) in owners.items() if n != name and name in call(body, {name})}
-           for name in changed_defs}
+head = re.compile(r"\(([^\s()\"';`,]+)")
+def call(text, names): return names.intersection(head.findall(text))
+# One pass over all definitions, whatever the number of changed names.
+callers = {name: set() for name in changed_defs}
+for n, (_, body) in owners.items():
+    for name in call(body, changed_defs):
+        if name != n: callers[name].add(n)
 test_files = set()
 for pattern in globs:
     test_files.update(p for p in files if fnmatch.fnmatch(p, pattern))
     test_files.update(os.path.relpath(p, root) for p in glob.glob(pattern, recursive=True) if os.path.isfile(p))
+via_names = set().union(*callers.values()) if callers else set()
 ranked = []
 for path in sorted(test_files):
     text = sources.get(path)
@@ -49,7 +55,7 @@ for path in sorted(test_files):
         try: text = open(path, errors='replace').read()
         except OSError: continue
     direct = call(text, changed_defs)
-    indirect = call(text, set().union(*callers.values()) if callers else set()) - direct
+    indirect = call(text, via_names) - direct
     if direct or indirect: ranked.append((len(direct), len(indirect), path, sorted(direct), sorted(indirect)))
 ranked.sort(key=lambda x: (-x[0], -x[1], x[2]))
 print(f'anvil-affected: {len(changed_defs)} changed definitions; {len(ranked)} affected test files')
