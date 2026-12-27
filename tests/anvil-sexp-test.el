@@ -1122,6 +1122,18 @@ window."
             (should (string-match-p "omitted=[1-9][0-9]*" result))))
       (delete-file file))))
 
+(ert-deftest anvil-sexp-test-nested-read-one-line-quoted-unit ()
+  "Read a nested definition inside a one-line quoted native unit."
+  (let ((file (make-temp-file "anvil-nested-one-line-" nil ".el")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "(defconst unit '(seq (defun target () 7)))\n"))
+          (should (string-suffix-p
+                   "(defun target () 7)"
+                   (anvil-sexp--tool-nested-read file "target"))))
+      (delete-file file))))
+
 (ert-deftest anvil-sexp-test-nested-replace-error-context-and-reindent ()
   "Name malformed forms with their line and optionally indent replacements."
   (anvil-sexp-test--with-nested f

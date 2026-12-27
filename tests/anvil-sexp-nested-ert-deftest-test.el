@@ -17,3 +17,12 @@
                          "(ert-deftest x-one"
                          (buffer-substring-no-properties (car b) (cdr b))))))))
       (delete-directory dir t))))
+
+(ert-deftest anvil-sexp-nested-finds-inline-quoted-defun ()
+  (with-temp-buffer
+    (insert "(defconst quoted '(seq (defun nested-target (x) x)))\n")
+    (with-syntax-table emacs-lisp-mode-syntax-table
+      (let* ((bounds (anvil-sexp--nested-bounds "nested-target"))
+             (text (buffer-substring-no-properties (car bounds) (cdr bounds))))
+        (should (string-prefix-p "(defun nested-target" text))
+        (should (string-suffix-p "(x) x)" text))))))
