@@ -397,7 +397,10 @@ Extensions are those enabled by `anvil-defs-languages'.  When both PATHS
 and `anvil-defs-paths' are nil, falls back to `anvil-defs--auto-roots'
 (the dev repos under the project root, else the project root)."
   (require 'anvil-sexp)
-  (let* ((roots (or paths anvil-defs-paths (anvil-defs--auto-roots)))
+  (let* ((paths (if (stringp paths)
+                    (split-string paths "," t "[ \t\n]+")
+                  paths))
+         (roots (or paths anvil-defs-paths (anvil-defs--auto-roots)))
          (regexp (anvil-defs--file-regexp))
          (acc nil))
     (dolist (root roots)
