@@ -1318,6 +1318,11 @@ as a string literal in a quoted table.  PLIST keys:
         (limit (or (plist-get plist :limit) 100))
         (count 0)
         hits)
+    ;; An empty answer must mean "no match", not "never searched".
+    (when (and path
+               (not (seq-some (lambda (row) (string-match-p (regexp-quote path) (nth 0 row)))
+                              (anvil-defs--select db "SELECT path FROM file"))))
+      (user-error "No indexed file name contains %s; run defs-index-rebuild" path))
     (dolist (row (anvil-defs--select db "SELECT id, path FROM file ORDER BY path"))
       (let ((id (nth 0 row)) (file (nth 1 row)))
         (when (and (< count limit)
