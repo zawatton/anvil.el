@@ -69,12 +69,15 @@ def gdb_sample(pid: int, timeout: float) -> list[str]:
 
 
 def sample(pid: int, method: str, timeout: float) -> tuple[str, list[str]]:
-    if method in ("auto", "gdb") and shutil.which("gdb"):
+    if method == "gdb":
+        if not shutil.which("gdb"):
+            raise RuntimeError("gdb is not installed")
+        return "gdb", gdb_sample(pid, timeout)
+    if method == "auto" and shutil.which("gdb"):
         try:
             return "gdb", gdb_sample(pid, timeout)
         except (OSError, subprocess.TimeoutExpired, RuntimeError):
-            if method == "gdb":
-                raise
+            pass
     return "proc", proc_sample(pid)
 
 

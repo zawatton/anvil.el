@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,15 @@ def main():
                                     stderr=subprocess.PIPE, timeout=5, check=False)
         assert gdb_result.returncode == 0, gdb_result.stderr
         assert "source=gdb" in gdb_result.stdout and "worker_loop" in gdb_result.stdout, gdb_result.stdout
+        missing_gdb_path = Path(temporary) / "missing-gdb-bin"
+        missing_gdb_path.mkdir()
+        missing_gdb_env = dict(environment, PATH=str(missing_gdb_path))
+        missing_gdb = subprocess.run(
+            [sys.executable, str(SCRIPT), "4242", "--method", "gdb", "--interval", "0.01"],
+            env=missing_gdb_env, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=5, check=False)
+        assert missing_gdb.returncode == 2, (missing_gdb.returncode, missing_gdb.stdout, missing_gdb.stderr)
+        assert "gdb is not installed" in missing_gdb.stderr, missing_gdb.stderr
     print("ok: gdb and proc sampling plus common symbols")
 
 
