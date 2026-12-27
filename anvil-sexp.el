@@ -1630,66 +1630,108 @@ MCP Parameters:
             (format "%s%s" head
                     (if (symbolp name) (format " %s" name) ""))))
       (error nil))))
-(defun anvil-sexp--tool-nested-replace (file name new_form &optional reindent)
-  "Replace NAME in FILE with NEW_FORM, optionally reindenting it in place.
+(defun anvil-sexp--balance-error-at-file (file)
+  "Return (LINE COLUMN) if FILE has unmatched Lisp delimiters, else nil."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert-file-contents file)
+    (condition-case nil
+        (progn (check-parens) nil)
+      (error (list (line-number-at-pos) (1+ (current-column)))))))
 
-REINDENT indents the replacement in the surrounding Emacs Lisp form.
-Malformed input is rejected with the first form's name and line before
-FILE is written.
+(defun anvil-sexp--force-p (force)
+  "Non-nil when the tool argument FORCE asks to skip the balance checks."
+  (or (eq force t)
+      (and (stringp force)
+           (member (downcase (string-trim force)) '("t" "true" "1" "yes"))
+           t)))
+
+(defun anvil-sexp--with-balance-guard (file force function)
+  "Call FUNCTION, restoring FILE if it damaged a balanced Lisp file.
+Only .el files are guarded.  FORCE permits an unbalanced result."
+  (let* ((before (and (not (anvil-sexp--force-p force))
+                      (string-suffix-p ".el" file)
+                      (file-exists-p file)
+                      (not (anvil-sexp--balance-error-at-file file))
+                      (with-temp-buffer
+                        (set-buffer-multibyte nil)
+                        (insert-file-contents-literally file)
+                        (buffer-string))))
+         (answer (funcall function)))
+    (when before
+      (let ((problem (anvil-sexp--balance-error-at-file file)))
+        (when problem
+          (let ((coding-system-for-write 'no-conversion))
+            (write-region before nil file nil 'silent))
+          (error "Edit refused: unbalanced Lisp at line %d, column %d; pass force=t to override"
+                 (car problem) (cadr problem)))))
+    answer))
+
+(defun anvil-sexp--tool-nested-replace (file name new_form &optional reindent force)
+  "Replace NAME in FILE with NEW_FORM, optionally reindenting it.
 
 MCP Parameters:
   file     - Absolute path of the .el file.
-  name     - Name of the function, macro or variable to replace; NAME@LINE
-             among several.
-  new_form - Source text: one or more complete forms, comments allowed.
-  reindent - Non-nil to indent the replacement at its new location."
+  name     - Definition name, optionally NAME@LINE.
+  new_form - Replacement source text.
+  reindent - Non-nil to indent at the destination.
+  force    - Non-nil permits unbalanced replacement text and output."
   (anvil-server-with-error-handling
-   (with-temp-buffer
-     (insert new_form)
-     (emacs-lisp-mode)
-     (unless
-         (save-excursion
-           (goto-char (point-min))
-           (skip-chars-forward " \t\r\n")
-           (forward-comment (point-max))
-           (skip-chars-forward " \t\r\n")
-           (and (not (eobp)) (consp (read (current-buffer)))))
-       (error "new_form must start with a definition form"))
-     (goto-char (point-min))
-     (let ((n 0))
-       (while (< (point) (point-max))
-         (skip-chars-forward " \t\r\n")
-         (forward-comment (point-max))
-         (skip-chars-forward " \t\r\n")
-         (unless (eobp)
-           (let ((start (point)))
-             (condition-case err
-                 (progn (read (current-buffer)) (setq n (1+ n)))
-               (end-of-file
-                (error "Unbalanced %s at line %d"
-                       (or (anvil-sexp--nested-form-label start) "form")
-                       (line-number-at-pos start)))
-               (error
-                (error "Malformed %s at line %d: %s"
-                       (or (anvil-sexp--nested-form-label start) "form")
-                       (line-number-at-pos start)
-                       (error-message-string err)))))))
-       (when (zerop n) (error "new_form holds no form"))))
-   (anvil-sexp--with-nested-file file
-     (let* ((b (anvil-sexp--nested-bounds name))
-            (line (line-number-at-pos (car b)))
-            (old (count-lines (car b) (cdr b)))
-            (coding-system-for-write 'utf-8-unix))
-       (goto-char (car b))
-       (delete-region (car b) (cdr b))
-       (insert (string-trim new_form))
-       (when reindent
-         (let ((end (point)))
-           (emacs-lisp-mode)
-           (indent-region (car b) end)))
-       (let ((new (count-lines (car b) (point))))
-         (write-region nil nil file nil 'silent)
-         (format "replaced %s at line %d: %d lines, now %d" name line old new))))))
+   (require 'anvil-file)
+   (anvil-sexp--with-balance-guard
+    file force
+    (lambda ()
+      (unless (anvil-sexp--force-p force)
+        (with-temp-buffer
+          (insert new_form)
+          (emacs-lisp-mode)
+          (unless
+              (save-excursion
+                (goto-char (point-min))
+                (skip-chars-forward " \t\r\n")
+                (forward-comment (point-max))
+                (skip-chars-forward " \t\r\n")
+                (and (not (eobp)) (consp (ignore-errors (read (current-buffer))))))
+            ;; Unreadable text is reported below with its form and line.
+            (unless (condition-case nil
+                        (progn (goto-char (point-min)) (read (current-buffer)) nil)
+                      (error t))
+              (error "new_form must start with a definition form")))
+          (goto-char (point-min))
+          (let ((n 0))
+            (while (< (point) (point-max))
+              (skip-chars-forward " \t\r\n")
+              (forward-comment (point-max))
+              (skip-chars-forward " \t\r\n")
+              (unless (eobp)
+                (let ((start (point)))
+                  (condition-case err
+                      (progn (read (current-buffer)) (setq n (1+ n)))
+                    (end-of-file
+                     (error "Unbalanced %s at line %d"
+                            (or (anvil-sexp--nested-form-label start) "form")
+                            (line-number-at-pos start)))
+                    (error
+                     (error "Malformed %s at line %d: %s"
+                            (or (anvil-sexp--nested-form-label start) "form")
+                            (line-number-at-pos start)
+                            (error-message-string err)))))))
+            (when (zerop n) (error "new_form holds no form")))))
+	(anvil-sexp--with-nested-file file
+          (let* ((b (anvil-sexp--nested-bounds name))
+		 (line (line-number-at-pos (car b)))
+		 (old (count-lines (car b) (cdr b)))
+		 (coding-system-for-write 'utf-8-unix))
+            (goto-char (car b))
+            (delete-region (car b) (cdr b))
+            (insert (string-trim new_form))
+            (when reindent
+              (let ((end (point)))
+		(emacs-lisp-mode)
+		(indent-region (car b) end)))
+            (let ((new (count-lines (car b) (point))))
+              (write-region nil nil file nil 'silent)
+              (format "replaced %s at line %d: %d lines, now %d" name line old new))))))))
 
 (defun anvil-sexp--register-tools ()
   "Register sexp-* MCP tools under `anvil-sexp--server-id'."

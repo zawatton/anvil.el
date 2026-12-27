@@ -1439,20 +1439,24 @@ is unreliable in Emacs 30."
 (defvar anvil-file--server-id "emacs-eval"
   "Server ID under which anvil-file MCP tools are registered.")
 
-(defun anvil-file--tool-replace-string (path old-string new-string &optional max-count)
-  "Replace literal OLD-STRING with NEW-STRING in file at PATH.
-Returns the number of replacements made.  Errors if no match found.
+(defun anvil-file--tool-replace-string (path old-string new-string &optional max-count force)
+  "Replace literal OLD-STRING with NEW-STRING in PATH.
+Returns the number of replacements made.
 
 MCP Parameters:
-  path - Absolute path to the file to edit
-  old-string - The exact text to search for (literal, not regexp)
-  new-string - The replacement text
-  max-count - Maximum replacements to make (optional, e.g. \"1\" for single match)"
+  path - The absolute file path.
+  old-string - The exact text to search for.
+  new-string - Replacement text.
+  max-count - Optional maximum replacements.
+  force - Non-nil permits breaking previously balanced Emacs Lisp."
   (anvil-server-with-error-handling
-    (let ((count (if (and max-count (not (string-empty-p max-count)))
-                     (string-to-number max-count)
-                   nil)))
-      (format "%S" (anvil-file-replace-string path old-string new-string count)))))
+   (require 'anvil-sexp)
+   (anvil-sexp--with-balance-guard
+    path force
+    (lambda ()
+      (let ((count (if (and max-count (not (string-empty-p max-count)))
+                       (string-to-number max-count) nil)))
+        (format "%S" (anvil-file-replace-string path old-string new-string count)))))))
 
 (defun anvil-file--tool-replace-regexp (path pattern replacement &optional max-count)
   "Replace PATTERN (regexp) with REPLACEMENT in file at PATH.
@@ -1714,29 +1718,20 @@ Returns (:ok t :operations N :file PATH :warnings LIST) on success.
       (anvil--write-current-buffer-to abs))
     (list :ok t :operations op-count :file abs :warnings warnings)))
 
-(defun anvil-file--tool-batch (path operations)
+(defun anvil-file--tool-batch (path operations &optional force)
   "Execute multiple file operations on PATH in a single call.
-OPERATIONS is a JSON array of operation objects.  Each object must have
-an \"op\" field and operation-specific fields.
-
-Supported operations:
-  {\"op\": \"replace\", \"old\": \"text\", \"new\": \"replacement\", \"max-count\": 1}
-  {\"op\": \"replace-regexp\", \"pattern\": \"re\", \"replacement\": \"str\"}
-  {\"op\": \"insert-at-line\", \"line\": 10, \"content\": \"text to insert\"}
-  {\"op\": \"delete-lines\", \"start\": 5, \"end\": 8}
-  {\"op\": \"append\", \"content\": \"text to add at end\"}
-  {\"op\": \"prepend\", \"content\": \"text to add at start\"}
-
-All operations run sequentially on the same buffer.  Line numbers in
-later operations reflect changes from earlier ones.  The file is
-written atomically once at the end.
 
 MCP Parameters:
-  path - Absolute path to the file to edit
-  operations - JSON array of operation objects (as a string)"
+  path - Absolute path to the file to edit.
+  operations - JSON array of operation objects (as a string).
+  force - Non-nil permits breaking previously balanced Emacs Lisp."
   (anvil-server-with-error-handling
-    (let ((ops (json-parse-string operations :object-type 'alist :array-type 'list)))
-      (format "%S" (anvil-file-batch path ops)))))
+   (require 'anvil-sexp)
+   (anvil-sexp--with-balance-guard
+    path force
+    (lambda ()
+      (let ((ops (json-parse-string operations :object-type 'alist :array-type 'list)))
+        (format "%S" (anvil-file-batch path ops)))))))
 
 ;;;; --- JSON object editing -------------------------------------------------
 ;;
