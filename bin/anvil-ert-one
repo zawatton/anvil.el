@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Run a single ERT test in GNU Emacs or a compatible runtime."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+TEST_NAME = re.compile(r"^[A-Za-z0-9_:+*/<>!?=-]+$")
+STATE = re.compile(r"^\s*(passed|FAILED|skipped|SKIPPED)\s+\d+/\d+\s+(.+?)(?=\s+\(|\s+at\s|$)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=Path)
+    parser.add_argument("test")
+    parser.add_argument("--runtime", default=os.environ.get("EMACS", "emacs"),
+                        help="GNU Emacs or compatible runtime command")
+    parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--root", type=Path)
+    args = parser.parse_args(argv)
+    if not TEST_NAME.fullmatch(args.test):
+        parser.error("TEST must be an ERT symbol name")
+    test_file = args.file.resolve()
+    if not test_file.is_file():
+        parser.error(f"test file not found: {test_file}")
+    root = (args.root or (test_file.parent.parent if test_file.parent.name == "tests"
+                          else test_file.parent)).resolve()
+    command = shlex.split(args.runtime)
+    if not command:
+        parser.error("runtime command is empty")
+    selector = f"(member {args.test})"
+    command += ["-Q", "--batch", "-L", str(root), "-L", str(root / "lisp"),
+                "-L", str(root / "tests"), "-l", str(test_file),
+                "--eval", f"(progn (require 'ert) (ert-run-tests-batch-and-exit '{selector}))"]
+    try:
+        result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=args.timeout, check=False)
+    except subprocess.TimeoutExpired:
+        print(f"TIMEOUT {args.test} after {args.timeout}s")
+        return 124
+    lines = result.stdout.splitlines()
+    states = [(m.group(1).lower(), m.group(2).strip()) for line in lines
+              if (m := STATE.match(line))]
+    if result.returncode == 0 and any(name == args.test for _, name in states):
+        print(f"passed {args.test}")
+        return 0
+    if not any(name == args.test for _, name in states):
+        print(f"ERT did not run {args.test}")
+        return result.returncode or 1
+    backtrace = next((i for i, line in enumerate(lines) if "backtrace:" in line.lower()), None)
+    failure_lines = lines[backtrace:backtrace + 40] if backtrace is not None else lines[-40:]
+    print("\n".join(failure_lines))
+    return result.returncode or 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
