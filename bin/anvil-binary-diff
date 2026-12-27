@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Compare function sizes and normalized disassembly between two binaries."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+HEADER = re.compile(r"^\s*[0-9a-fA-F]+\s+<(.+)>:$")
+INSN = re.compile(r"^\s*[0-9a-fA-F]+:\s*(.*)$")
+
+
+def run(command: list[str], binary: Path) -> str:
+    try:
+        result = subprocess.run([*command, str(binary)], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, check=False)
+    except OSError as exc:
+        raise RuntimeError(f"cannot run {command[0]}: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(f"{command[0]} failed for {binary}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def symbols(binary: Path, nm: list[str]) -> dict[str, int]:
+    result = {}
+    for line in run([*nm, "-S", "--defined-only", "--format=posix"], binary).splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1] in {"T", "t", "W", "w"}:
+            try:
+                result[parts[0]] = int(parts[3], 16)
+            except ValueError:
+                continue
+    return result
+
+
+def disassembly(binary: Path, objdump: list[str]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    current = None
+    for line in run([*objdump, "-d", "--no-show-raw-insn"], binary).splitlines():
+        header = HEADER.match(line)
+        if header:
+            current = header.group(1).split("@", 1)[0]
+            result.setdefault(current, [])
+            continue
+        insn = INSN.match(line)
+        if current is not None and insn:
+            text = " ".join(insn.group(1).split())
+            text = re.sub(r"\b[0-9a-fA-F]+\s+<([^>]+)>", r"<\1>", text)
+            text = re.sub(r"<([^>]+)\+0x[0-9a-fA-F]+>", r"<\1+offset>", text)
+            if text:
+                result[current].append(text)
+    return result
+
+
+def first_difference(old: list[str], new: list[str]) -> str:
+    count = max(len(old), len(new))
+    for index in range(count):
+        left = old[index] if index < len(old) else "<end>"
+        right = new[index] if index < len(new) else "<end>"
+        if left != right:
+            return f"instruction {index + 1}: {left[:70]} => {right[:70]}"
+    return "size changed"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base", type=Path)
+    parser.add_argument("tree", type=Path)
+    parser.add_argument("--nm", default="nm", help="nm command")
+    parser.add_argument("--objdump", default="objdump", help="objdump command")
+    parser.add_argument("--max-chars", type=int, default=1800)
+    args = parser.parse_args(argv)
+    base, tree = args.base.resolve(), args.tree.resolve()
+    if not base.is_file() or not tree.is_file():
+        parser.error("both binary paths must exist")
+    try:
+        nm, objdump = shlex.split(args.nm), shlex.split(args.objdump)
+        base_sizes, tree_sizes = symbols(base, nm), symbols(tree, nm)
+        base_code, tree_code = disassembly(base, objdump), disassembly(tree, objdump)
+    except RuntimeError as exc:
+        print(f"anvil-binary-diff: {exc}", file=sys.stderr)
+        return 1
+    base_names = set(base_sizes) & set(base_code)
+    tree_names = set(tree_sizes) & set(tree_code)
+    new = sorted(tree_names - base_names)
+    lost = sorted(base_names - tree_names)
+    changed = sorted(name for name in base_names & tree_names
+                     if base_sizes[name] != tree_sizes[name] or base_code[name] != tree_code[name])
+    cap = max(100, args.max_chars)
+    summary = f"changed={len(changed)} new={len(new)} lost={len(lost)}"
+    rows = []
+    omitted = 0
+    used = len(summary) + 40
+    for category, names in (("changed", changed), ("new", new), ("lost", lost)):
+        for name in names:
+            if category == "changed":
+                detail = f" (size {base_sizes[name]}->{tree_sizes[name]}; {first_difference(base_code[name], tree_code[name])})"
+            else:
+                size = tree_sizes[name] if category == "new" else base_sizes[name]
+                detail = f" (size {size})"
+            row = f"{category}: {name}{detail}"
+            if used + len(row) + 1 <= cap:
+                rows.append(row)
+                used += len(row) + 1
+            else:
+                omitted += 1
+    print(summary + f" omitted={omitted}")
+    print("\n".join(rows))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
