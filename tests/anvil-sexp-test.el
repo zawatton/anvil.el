@@ -1084,6 +1084,18 @@ window."
           (should (string-suffix-p (cdr c) (anvil-sexp--tool-nested-read f (car c)))))
       (delete-file f))))
 
+(ert-deftest anvil-sexp-test-nested-read-c-function ()
+  "Read one C function definition without including its neighbor."
+  (let ((file (make-temp-file
+               "anvil-c-function-" nil ".c"
+               "static int\nhelper(int value) {\n  if (value) {\n    return value;\n  }\n  return 0;\n}\nstatic int other(void) { return 3; }\n")))
+    (unwind-protect
+        (let ((text (anvil-sexp--tool-nested-read file "helper")))
+          (should (string-match-p "static int\nhelper" text))
+          (should (string-match-p "return value;" text))
+          (should-not (string-match-p "other" text)))
+      (delete-file file))))
+
 (provide 'anvil-sexp-test)
 ;;; anvil-sexp-test.el ends here
 

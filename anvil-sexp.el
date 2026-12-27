@@ -1414,27 +1414,81 @@ MCP Parameters:
                               "unbalanced:\n")
                             (string-join (seq-take (nreverse bad) 10) "\n"))))))))))
 
+(defun anvil-sexp--nested-c-start ()
+  "Start of the C definition whose name is on this line.
+GNU style puts the return type on its own lines above the name."
+  (beginning-of-line)
+  (while (and (not (bobp))
+              (save-excursion
+                (forward-line -1)
+                (looking-at-p "[A-Za-z_][A-Za-z0-9_* \t]*$")))
+    (forward-line -1))
+  (point))
+
+(defun anvil-sexp--nested-c-bounds (name)
+  "Return bounds of the first C function definition NAME in the current buffer."
+  (require 'cc-mode)
+  (c-mode)
+  (goto-char (point-min))
+  (let ((regexp (concat "\\_<" (regexp-quote name) "\\_>")))
+    (catch 'found
+      (while (re-search-forward regexp nil t)
+        (let ((start (match-beginning 0)) (finish-name (match-end 0)))
+          (unless (nth 8 (syntax-ppss start))
+            (goto-char finish-name)
+            (skip-chars-forward " \t\r\n")
+            (when (= (or (char-after) 0) 40)
+              (condition-case nil
+                  (progn
+                    (forward-sexp 1)
+                    (skip-chars-forward " \t\r\n")
+                    (when (= (or (char-after) 0) 123)
+                      (let ((end (scan-sexps (point) 1)))
+                        (throw 'found
+                               (cons (save-excursion
+                                       (goto-char start)
+                                       (anvil-sexp--nested-c-start))
+                                     end)))))
+                (error nil))))))
+      nil)))
+
 (defun anvil-sexp--tool-nested-read (file name &optional out)
-  "Return the definition of NAME in FILE, also inside a quoted native unit.
+  "Return the definition of NAME in FILE, also inside quoted native units.
+For .c files, NAME may be a C function identifier.
 
 MCP Parameters:
-  file - Absolute path of the .el file, or of a directory to search.
-  name - Name of the function, macro or variable; NAME@LINE among several.
-  out  - Optional file to write the definition to, under a lexical-binding
-         cookie, so that it can be loaded alone into a runtime."
+  file - Absolute path of the .el or .c file, or an .el directory.
+  name - Name of a function, macro or variable; NAME@LINE among several.
+  out  - Optional file to write the definition to."
   (anvil-server-with-error-handling
    (setq file (anvil-sexp--nested-file file name))
-   (anvil-sexp--with-nested-file file
-     (let* ((b (anvil-sexp--nested-bounds name))
-            (text (buffer-substring-no-properties (car b) (cdr b)))
-            (where (format "%s:%d-%d" file (line-number-at-pos (car b))
-                           (line-number-at-pos (cdr b)))))
-       (if (or (null out) (equal out ""))
-           (concat where "\n" text)
-         (let ((coding-system-for-write 'utf-8-unix))
-           (write-region (concat ";; -*- lexical-binding: t; -*-\n" text "\n")
-                         nil out nil 'silent))
-         (concat where " written to " out))))))
+   (let* ((c-file (string-match-p "\\.c\\'" file))
+          (result
+           (if c-file
+               (with-temp-buffer
+                 (let ((coding-system-for-read 'utf-8-unix))
+                   (insert-file-contents file))
+                 (let ((b (anvil-sexp--nested-c-bounds name)))
+                   (unless b (error "No definition of %s in this file" name))
+                   (list (buffer-substring-no-properties (car b) (cdr b))
+                         (format "%s:%d-%d" file
+                                 (line-number-at-pos (car b))
+                                 (line-number-at-pos (cdr b))))))
+             (anvil-sexp--with-nested-file file
+               (let ((b (anvil-sexp--nested-bounds name)))
+                 (unless b (error "No definition of %s in this file" name))
+                 (list (buffer-substring-no-properties (car b) (cdr b))
+                       (format "%s:%d-%d" file
+                               (line-number-at-pos (car b))
+                               (line-number-at-pos (cdr b))))))))
+          (text (car result))
+          (where (cadr result)))
+     (if (or (null out) (equal out ""))
+         (concat where "\n" text)
+       (let ((coding-system-for-write 'utf-8-unix))
+         (write-region (concat (if c-file "" ";; -*- lexical-binding: t; -*-\n")
+                               text "\n") nil out nil 'silent))
+       (concat where " written to " out)))))
 
 (defun anvil-sexp--nested-owner (indent)
   "Name of the definition around point whose line is indented less than INDENT."
