@@ -1593,6 +1593,14 @@ MCP Parameters:
    (with-temp-buffer
      (insert new_form)
      (emacs-lisp-mode)
+     (unless
+         (save-excursion
+           (goto-char (point-min))
+           (skip-chars-forward " \t\r\n")
+           (forward-comment (point-max))
+           (skip-chars-forward " \t\r\n")
+           (and (not (eobp)) (consp (read (current-buffer)))))
+       (error "new_form must start with a definition form"))
      (goto-char (point-min))
      (let ((n 0))
        (while (< (point) (point-max))

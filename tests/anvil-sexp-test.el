@@ -1144,6 +1144,19 @@ window."
         (search-forward "(defun a ()\n")
         (should (looking-at "      (message "))))))
 
+(ert-deftest anvil-sexp-test-nested-replace-rejects-location-label-prefix ()
+  "Reject source that includes the metadata line from a definition read."
+  (anvil-sexp-test--with-nested f
+    (let ((before (with-temp-buffer
+                    (insert-file-contents f)
+                    (buffer-string))))
+      (should-error
+       (anvil-sexp--tool-nested-replace
+        f "a" "sample.el:10-12\n(defun a () 2)"))
+      (should (equal before (with-temp-buffer
+                              (insert-file-contents f)
+                              (buffer-string)))))))
+
 (ert-deftest anvil-sexp-test-rename-across-files-dry-run-strings-and-excludes ()
   "Preview and apply whole-symbol renames in code, strings and tests."
   (let* ((dir (make-temp-file "anvil-rename-all-" t))
