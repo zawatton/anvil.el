@@ -31,8 +31,15 @@ def test_paths(tree: Path, entries: list[str]) -> list[Path]:
 
 def run_tree(tree: Path, files: list[Path], timeout: int) -> tuple[dict[str, str], str, int]:
     emacs = os.environ.get("EMACS", "emacs")
-    command = [emacs, "-Q", "--batch", "-L", str(tree), "-L", str(tree / "lisp"),
-               "-L", str(tree / "tests")]
+    load_paths = [tree, tree / "lisp", tree / "tests"]
+    packages = tree / "packages"
+    if packages.is_dir():
+        for pattern in ("*/src", "*/test", "*/tests"):
+            load_paths.extend(path for path in sorted(packages.glob(pattern))
+                              if path.is_dir())
+    command = [emacs, "-Q", "--batch"]
+    for load_path in load_paths:
+        command.extend(("-L", str(load_path)))
     command.extend(arg for file in files for arg in ("-l", str(file)))
     command.extend(("--eval", "(progn (require 'ert) (ert-run-tests-batch-and-exit t))"))
     completed = subprocess.run(command, cwd=tree, text=True, stdout=subprocess.PIPE,
@@ -89,6 +96,9 @@ def main() -> int:
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"anvil-ert-compare: {exc}", file=sys.stderr)
         return 2
+    if not base_states or not tree_states:
+        print(f"anvil-ert-compare: no ERT test states parsed (base={len(base_states)}, tree={len(tree_states)})", file=sys.stderr)
+        return 2
     names = sorted(set(base_states) | set(tree_states))
     changed = [name for name in names if base_states.get(name, "missing") != tree_states.get(name, "missing")]
     if not changed:
@@ -116,6 +126,7 @@ def main() -> int:
     if len(report) > 1800:
         report = f"{len(changed)} differing tests ({len(names)} compared)\n{len(changed)} differing test(s) omitted to stay under output limit"
     print(report)
+    # Exit 1 is the ordinary "some test failed"; anything else is a crash.
     if base_rc not in (0, 1) or tree_rc not in (0, 1):
         return 2
     return 0
