@@ -17,14 +17,15 @@
             (should (= (length hits) 1))
             (should (= (plist-get (car hits) :line) 2))
             (should (equal (plist-get (car hits) :context) "table")))
-          (should-not (anvil-defs-grep "ptr-call" :path "no-such-file")))
+          (should-error (anvil-defs-grep "ptr-call" :path "no-such-file")
+                        :type 'user-error))
       (delete-directory dir t))))
-
-;;; anvil-defs-grep-test.el ends here
 
 (ert-deftest anvil-defs-grep-unindexed-path-signals ()
   (let* ((root (make-temp-file "anvil-grep" t))
          (anvil-defs-index-db-path (expand-file-name "index.db" root))
+         (anvil-defs--db nil)
+         (anvil-defs--backend nil)
          (src (expand-file-name "src" root)))
     (make-directory src)
     (write-region "(defun zz-grep-a () 1)\n" nil (expand-file-name "a.el" src))
@@ -36,3 +37,5 @@
           (should-error (anvil-defs-grep "zz-grep-a" :path "other/b.el")
                         :type 'user-error))
       (delete-directory root t))))
+
+;;; anvil-defs-grep-test.el ends here
