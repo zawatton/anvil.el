@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """anvil-affected REF TEST-GLOB... rank tests using changed definitions directly or through one caller."""
 import fnmatch, glob, os, re, subprocess, sys
-if len(sys.argv) < 3: sys.exit('usage: anvil-affected REF TEST-GLOB...')
-ref, globs = sys.argv[1], sys.argv[2:]
+if len(sys.argv) < 3: sys.exit('usage: anvil-affected REF TEST-GLOB... [--include=TEST-GLOB]')
+ref = sys.argv[1]
+globs = []
+include_globs = []
+for arg in sys.argv[2:]:
+    if arg.startswith('--include='):
+        include_globs.append(arg.split('=', 1)[1])
+    else:
+        globs.append(arg)
 def git(*args):
     r = subprocess.run(['git', *args], capture_output=True, text=True)
     if r.returncode: sys.exit('anvil-affected: git command failed')
@@ -44,9 +51,15 @@ for n, (_, body) in owners.items():
     for name in call(body, changed_defs):
         if name != n: callers[name].add(n)
 test_files = set()
+explicit_files = set()
 for pattern in globs:
     test_files.update(p for p in files if fnmatch.fnmatch(p, pattern))
     test_files.update(os.path.relpath(p, root) for p in glob.glob(pattern, recursive=True) if os.path.isfile(p))
+for pattern in include_globs:
+    matches = {p for p in files if fnmatch.fnmatch(p, pattern)}
+    matches.update(os.path.relpath(p, root) for p in glob.glob(pattern, recursive=True) if os.path.isfile(p))
+    test_files.update(matches)
+    explicit_files.update(matches)
 via_names = set().union(*callers.values()) if callers else set()
 ranked = []
 for path in sorted(test_files):
@@ -56,12 +69,13 @@ for path in sorted(test_files):
         except OSError: continue
     direct = call(text, changed_defs)
     indirect = call(text, via_names) - direct
-    if direct or indirect: ranked.append((len(direct), len(indirect), path, sorted(direct), sorted(indirect)))
+    if direct or indirect or path in explicit_files:
+        ranked.append((len(direct), len(indirect), path, sorted(direct), sorted(indirect), path in explicit_files))
 ranked.sort(key=lambda x: (-x[0], -x[1], x[2]))
 print(f'anvil-affected: {len(changed_defs)} changed definitions; {len(ranked)} affected test files')
 shown = 0; printed = 0
-for direct, indirect, path, names, via in ranked:
-    detail = ','.join(names[:5]) + (f' via {",".join(via[:5])}' if via else '')
+for direct, indirect, path, names, via, explicit in ranked:
+    detail = 'explicit include' if explicit and not (direct or indirect) else ','.join(names[:5]) + (f' via {",".join(via[:5])}' if via else '')
     line = f'{direct + indirect:3d}  {path}  [direct {direct}, through caller {indirect}: {detail}]'
     if shown + len(line) + 1 > 1700: break
     print(line); shown += len(line) + 1; printed += 1
