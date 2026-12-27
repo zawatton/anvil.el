@@ -221,6 +221,22 @@
             (should (< (length out) 2500))))
       (ignore-errors (delete-directory dir t)))))
 
+(ert-deftest anvil-tools-test-ert-run-distilled-startup-error ()
+  "A per-file startup failure keeps its diagnostic tail."
+  (let* ((dir (make-temp-file "anvil-ert-distilled-startup-" t))
+         (file (expand-file-name "startup-test.el" dir)))
+    (unwind-protect
+        (progn
+          (anvil-new-tools-test--write-ert-suite file "(error \\\"source load exploded\\\")\\n")
+          (let* ((out (anvil-elisp--ert-run-distilled
+                       (list file) (list dir) dir nil 30 nil 30 t))
+                 (res (anvil-new-tools-test--read-plist out))
+                 (entry (car (plist-get res :file-results))))
+            (should (= 1 (plist-get res :exit-code)))
+            (should (plist-get entry :error))
+            (should (stringp (plist-get entry :tail)))))
+      (ignore-errors (delete-directory dir t)))))
+
 (ert-deftest anvil-tools-test-ert-run-distilled-selector ()
   "Selector limits the batch run to the requested test."
   (let* ((dir (make-temp-file "anvil-ert-distilled-sel-" t))

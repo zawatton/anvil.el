@@ -1225,6 +1225,11 @@ isolation matters."
                           :ran (or (plist-get digest :ran) 0)
                           :unexpected (or (plist-get digest :unexpected) 0)
                           :skipped (or (plist-get digest :skipped) 0))))
+        (when (plist-get digest :error)
+          (setq brief
+                (append brief
+                        (list :error (plist-get digest :error)
+                              :tail (plist-get digest :tail)))))
         (push (cons brief digest) items)))
     (setq items (nreverse items))
     (let ((failures nil) (skipped-tests nil) (exit-code 0)
