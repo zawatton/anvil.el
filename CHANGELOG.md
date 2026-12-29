@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open by design until the user finishes with the buffer, got a spurious
   `-error` reply and was disconnected. Magit commits then silently created
   nothing. Cleanup now happens only on a non-local exit, as documented.
+- Tools that edit by literal text match its exact case. Asked to change "foo", they changed "Foo" too, or instead of it. This concerns `org-edit-body`, `file-replace-string`, the `replace` operation of `file-batch`, `file-ensure-import`, JSON keys, the fields of `anvil-code-add-field-by-map`, `sexp-rename-symbol`, and the tools that rename a symbol across files or find a nested definition. Tools that take a regexp still ignore case, as Emacs does.
 
 ## [1.4.1] - 2026-10-04
 
