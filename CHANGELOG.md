@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Tools that read or edit the body of an Org heading no longer act on the next heading when the heading has none. `org-edit-body` adds the text to the heading asked for, one blank line below its drawers, and refuses a non-empty `old_body` there. An `old_body` that ends with the body's last newline no longer joins the next heading to the new text.
+- `org-add-todo` with `position` "first" puts the task after the parent's own text. It put it before, so the parent's text became the new task's.
 - Leave `server-execute` connections alone when the call returns normally.
   The emacsclient cleanup advice ran on every exit, so a waiting file client
   (`emacsclient FILE`, and with-editor's `$EDITOR`), whose connection stays
