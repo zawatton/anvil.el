@@ -40,6 +40,7 @@
 (require 'json)
 (require 'org)
 (require 'anvil-disk)
+(require 'anvil-org-body)
 (require 'anvil-server)   ; provides `anvil-server-with-error-handling' macro
 (eval-when-compile
   (require 'org))
@@ -773,20 +774,14 @@ Returns (:file PATH :heading HEADING-PATH)."
       (delay-mode-hooks (org-mode))
       (unless (anvil--org-find-heading heading-path)
         (error "my-cc: heading not found in %s: %S" abs heading-path))
-      ;; point is at heading start. Move past heading line + meta data.
-      (forward-line 1)
-      (org-end-of-meta-data t)
-      (let* ((body-beg (point))
-             ;; Body ends at next heading (any level) or EOF.
-             (body-end (save-excursion
-                         (if (re-search-forward org-heading-regexp nil t)
-                             (line-beginning-position)
-                           (point-max)))))
-        (delete-region body-beg body-end)
-        (goto-char body-beg)
-        (insert new-body)
-        (unless (string-suffix-p "\n" new-body)
-          (insert "\n")))
+      (pcase-let ((`(,body-beg . ,body-end) (anvil-org-body-bounds)))
+        (if (= body-beg body-end)
+            (insert (anvil-org-body-open body-end new-body))
+          (delete-region body-beg body-end)
+          (goto-char body-beg)
+          (insert new-body)
+          (unless (string-suffix-p "\n" new-body)
+            (insert "\n"))))
       (anvil--write-current-buffer-to abs))
     (list :file abs :heading heading-path)))
 
@@ -803,22 +798,18 @@ Returns (:file PATH :heading HEADING-PATH :appended-bytes N)."
       (delay-mode-hooks (org-mode))
       (unless (anvil--org-find-heading heading-path)
         (error "my-cc: heading not found in %s: %S" abs heading-path))
-      (forward-line 1)
-      (org-end-of-meta-data t)
-      ;; Skip existing body up to (but not including) the next heading.
-      (let ((body-end (save-excursion
-                        (if (re-search-forward org-heading-regexp nil t)
-                            (line-beginning-position)
-                          (point-max)))))
-        (goto-char body-end))
-      ;; Ensure separation.
-      (unless (or (bobp) (eq (char-before) ?\n))
-        (insert "\n"))
-      (let ((before (point)))
-        (insert content)
-        (unless (string-suffix-p "\n" content)
-          (insert "\n"))
-        (setq bytes (- (point) before)))
+      (pcase-let ((`(,body-beg . ,body-end) (anvil-org-body-bounds))
+                  (text (if (string-suffix-p "\n" content)
+                            content
+                          (concat content "\n"))))
+        (if (= body-beg body-end)
+            (setq text (anvil-org-body-open body-end content))
+          (goto-char body-end)
+          ;; Ensure separation.
+          (unless (bolp)
+            (insert "\n")))
+        (insert text)
+        (setq bytes (length text)))
       (anvil--write-current-buffer-to abs))
     (list :file abs :heading heading-path :appended-bytes bytes)))
 
@@ -1117,17 +1108,11 @@ Point must be on a heading line.  Returns:
          (todo  (org-get-todo-state))
          (tags  (org-get-tags nil t))
          (props (org-entry-properties nil 'standard))
-         ;; body: after heading line + meta-data, before first child or subtree end
-         (body-beg (save-excursion
-                     (forward-line 1)
-                     (org-end-of-meta-data t)
-                     (point)))
-         (subtree-end (save-excursion (org-end-of-subtree t t) (point)))
+         (bounds (anvil-org-body-bounds))
+         (body (string-trim-right
+                (buffer-substring-no-properties (car bounds) (cdr bounds))))
          (first-child-pos (save-excursion
                             (and (org-goto-first-child) (point))))
-         (body-end (or first-child-pos subtree-end))
-         (body (string-trim-right
-                (buffer-substring-no-properties body-beg body-end)))
          ;; children titles: headings at exactly level+1 within subtree
          (children
           (let (kids (child-level (1+ level)))
