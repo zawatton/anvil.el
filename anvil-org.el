@@ -1164,28 +1164,29 @@ BODY-CONTENT is the current body content string.
 REPLACE-ALL if non-nil, replace all occurrences.
 BODY-BEGIN is the buffer position where body starts.
 BODY-END is the buffer position where body ends."
-  (let ((new-body-content
-         (cond
-          ;; Special case: empty oldBody with empty body
-          ((and (string= old-body "")
-                (string-match-p "\\`[[:space:]]*\\'" body-content))
-           new-body)
-          ;; Normal replacement with replaceAll
-          (replace-all
-           (replace-regexp-in-string
-            (regexp-quote old-body) new-body body-content
-            t t))
-          ;; Normal single replacement
-          (t
-           (let ((pos
-                  (string-match
-                   (regexp-quote old-body) body-content)))
-             (if pos
-                 (concat
-                  (substring body-content 0 pos)
-                  new-body
-                  (substring body-content (+ pos (length old-body))))
-               body-content))))))
+  (let* ((case-fold-search nil)
+         (new-body-content
+          (cond
+           ;; Special case: empty oldBody with empty body
+           ((and (string= old-body "")
+                 (string-match-p "\\`[[:space:]]*\\'" body-content))
+            new-body)
+           ;; Normal replacement with replaceAll
+           (replace-all
+            (replace-regexp-in-string
+             (regexp-quote old-body) new-body body-content
+             t t))
+           ;; Normal single replacement
+           (t
+            (let ((pos
+                   (string-match
+                    (regexp-quote old-body) body-content)))
+              (if pos
+                  (concat
+                   (substring body-content 0 pos)
+                   new-body
+                   (substring body-content (+ pos (length old-body))))
+                body-content))))))
 
     ;; Replace the body content
     (if (< body-begin body-end)
