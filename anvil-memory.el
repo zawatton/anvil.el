@@ -439,6 +439,34 @@ already present with a matching tokenizer."
                 USING fts5(file UNINDEXED, body%s)"
              tok-sql))))
 
+(defun anvil-memory--description-column-p (db)
+  "Return non-nil when `memory_meta' in DB has a description column."
+  (sqlite-select
+   db
+   "SELECT 1 FROM pragma_table_info('memory_meta')
+     WHERE name = 'description'"))
+
+(defun anvil-memory--ensure-description-column (db)
+  "Add the description column to a `memory_meta' created without it.
+Another process may add it between the check and the change, so an
+error counts only when the column is still missing afterwards."
+  (unless (anvil-memory--description-column-p db)
+    (condition-case err
+        (sqlite-execute
+         db "ALTER TABLE memory_meta ADD COLUMN description TEXT")
+      (error
+       (unless (anvil-memory--description-column-p db)
+         (signal (car err) (cdr err)))))))
+
+(defun anvil-memory--stored-description (db file)
+  "Return the description stored in DB for FILE, or nil when it has none."
+  (let ((value (caar (sqlite-select
+                      db
+                      "SELECT description FROM memory_meta
+                        WHERE file = ?1 LIMIT 1"
+                      (list file)))))
+    (and (stringp value) (not (string-empty-p value)) value)))
+
 (defun anvil-memory--ensure-schema ()
   (sqlite-execute anvil-memory--db
                   "CREATE TABLE IF NOT EXISTS memory_meta (
@@ -450,8 +478,10 @@ already present with a matching tokenizer."
                      validity_prior REAL DEFAULT 0.9,
                      ttl_policy TEXT,
                      decay_score REAL DEFAULT 0.0,
-                     tags TEXT
+                     tags TEXT,
+                     description TEXT
                    )")
+  (anvil-memory--ensure-description-column anvil-memory--db)
   (sqlite-execute anvil-memory--db
                   "CREATE INDEX IF NOT EXISTS memory_meta_type_idx
                      ON memory_meta(type)")
@@ -713,9 +743,10 @@ Returns =(:file SYNTHETIC :name BASENAME :type TYPE :description DESC
       (sqlite-execute
        db
        "INSERT INTO memory_meta
-          (file, type, created, ttl_policy, tags)
-          VALUES (?1, ?2, ?3, ?4, ?5)"
-       (list file (symbol-name type) created* (symbol-name ttl*) tags*))
+          (file, type, created, ttl_policy, tags, description)
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+       (list file (symbol-name type) created* (symbol-name ttl*) tags*
+             description))
       (sqlite-execute
        db
        "INSERT INTO memory_body_fts(file, body) VALUES (?1, ?2)"
@@ -727,7 +758,8 @@ Returns =(:file SYNTHETIC :name BASENAME :type TYPE :description DESC
             :created created*
             :digest digest))))
 
-(cl-defun anvil-memory-update (file-or-name &key body type tags ttl-policy)
+(cl-defun anvil-memory-update (file-or-name
+                               &key body type tags ttl-policy description)
   "Update fields of an existing DB-direct memory entry in place.
 
 FILE-OR-NAME is either the synthetic id (`anvil-memory:db:<basename>')
@@ -743,10 +775,9 @@ Optional keys (at least one must be supplied):
                 `reference' / `memo' (a string is coerced via `intern').
   :tags       — string list or comma-joined string.
   :ttl-policy — TTL key symbol.
+  :description — new short hook used by `anvil-memory-get' and export.
 
-`created' is never touched.  `description' is not persisted for
-DB-direct rows (`anvil-memory-get' derives it from the basename), so
-there is nothing to update for it here.
+`created' is never touched.
 
 Returns =(:file SYNTHETIC :name BASENAME :updated FIELDS :digest
 SHA1-OR-NIL)= where FIELDS lists the updated field keywords and the
@@ -757,8 +788,8 @@ digest covers the new body when :body was supplied."
              (string-match-p "/" file-or-name))
     (user-error
      "anvil-memory-update: scan-from-md rows are disk-canonical — edit the .md and re-run anvil-memory-scan"))
-  (unless (or body type tags ttl-policy)
-    (user-error "anvil-memory-update: nothing to update (supply :body / :type / :tags / :ttl-policy)"))
+  (unless (or body type tags ttl-policy description)
+    (user-error "anvil-memory-update: nothing to update (supply :body / :type / :tags / :ttl-policy / :description)"))
   (when (stringp type) (setq type (intern type)))
   (when (and type (not (assq type anvil-memory-ttl-policies)))
     (user-error
@@ -800,6 +831,11 @@ digest covers the new body when :body was supplied."
            db "UPDATE memory_meta SET tags = ?2 WHERE file = ?1"
            (list file tags*))
           (push :tags updated)))
+      (when description
+        (sqlite-execute
+         db "UPDATE memory_meta SET description = ?2 WHERE file = ?1"
+         (list file description))
+        (push :description updated))
       (when body
         (let ((body-trimmed
                (replace-regexp-in-string "[ \t\n]+\\'" "" body)))
@@ -823,8 +859,11 @@ digest covers the new body when :body was supplied."
 Format mirrors what `anvil-memory--parse-frontmatter' already
 recognizes so an export round-trips through the existing scan path."
   (concat "---\n"
-          (format "name: %s\n" (or description name))
-          (format "description: %s\n" (or description name))
+          (format "name: %s\n" name)
+          ;; Frontmatter values are single lines.
+          (format "description: %s\n"
+                  (replace-regexp-in-string "[ \t\r\n]+" " "
+                                            (or description name)))
           (format "type: %s\n" (symbol-name type))
           (when created
             (format "created: %s\n"
@@ -872,7 +911,8 @@ Returns =(:path PATH :written t)=."
            (created (nth 1 row))
            (basename (substring file (length anvil-memory--synthetic-prefix)))
            (body (or (anvil-memory--get-fts-body db file) ""))
-           (display-name (anvil-memory--fallback-display-name basename))
+           (description (or (anvil-memory--stored-description db file)
+                            (anvil-memory--fallback-display-name basename)))
            (out (or path
                     (let ((root (cl-some (lambda (r)
                                            (and (file-directory-p r) r))
@@ -889,7 +929,7 @@ Returns =(:path PATH :written t)=."
       (with-temp-file out
         (let ((coding-system-for-write 'utf-8))
           (insert (anvil-memory--render-frontmatter
-                   basename type display-name created))
+                   basename type description created))
           (insert body)
           (unless (string-suffix-p "\n" body)
             (insert "\n"))))
@@ -988,6 +1028,7 @@ bare Read on the .md file when only the body is needed."
                           (anvil-memory--parse-frontmatter raw-body)))
                  (name (or (and fm (plist-get fm :name)) basename))
                  (desc (or (and fm (plist-get fm :description))
+                           (anvil-memory--stored-description db file)
                            (anvil-memory--fallback-display-name basename))))
             (when bump-access
               (ignore-errors (anvil-memory-access file)))
@@ -3227,7 +3268,8 @@ Returns =(:file SYNTHETIC :name BASENAME :type TYPE :description DESC
       :ttl-policy (anvil-memory--coerce-type ttl_policy)))))
 
 (defun anvil-memory--tool-update (file_or_name &optional body type
-                                               tags ttl_policy)
+                                               tags ttl_policy
+                                               description)
   "Update fields of an existing DB-direct memory entry in place.
 
 MCP Parameters:
@@ -3241,8 +3283,10 @@ MCP Parameters:
                  reference / memo.
   tags         - Optional comma-separated string or list.
   ttl_policy   - Optional TTL key.
+  description  - Optional new one-line description.
 
-At least one of body / type / tags / ttl_policy must be supplied.
+At least one of body / type / tags / ttl_policy / description must be
+supplied.
 Returns =(:file SYNTHETIC :name BASENAME :updated FIELDS :digest
 SHA1-OR-NIL)=."
   (anvil-server-with-error-handling
@@ -3251,7 +3295,8 @@ SHA1-OR-NIL)=."
     :body (anvil-memory--coerce-string body)
     :type (anvil-memory--coerce-type type)
     :tags (anvil-memory--coerce-string tags)
-    :ttl-policy (anvil-memory--coerce-type ttl_policy))))
+    :ttl-policy (anvil-memory--coerce-type ttl_policy)
+    :description (anvil-memory--coerce-string description))))
 
 (defun anvil-memory--tool-get (file_or_name &optional bump_access)
   "Return one memory entry plist by synthetic id / basename / path.

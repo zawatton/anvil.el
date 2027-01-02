@@ -2208,9 +2208,54 @@ sentinel does not exist on disk."
                       (insert-file-contents out-path)
                       (buffer-substring-no-properties (point-min) (point-max)))))
       (should (equal out-path (plist-get result :path)))
+      (should (string-match-p "^name: feedback_export_target$" content))
+      (should (string-match-p "^description: round-trip me$" content))
       (should (string-match-p "^type: feedback" content))
       (should (string-match-p "Body line 1" content))
       (should (string-match-p "Body line 2" content)))))
+
+(ert-deftest anvil-memory-test/description-stored-and-updated ()
+  "The description survives add, get, update and export."
+  (skip-unless (and (anvil-memory-test--supported-p 'export-md)
+                    (anvil-memory-test--supported-p 'update)
+                    (anvil-memory-test--supported-p 'add)))
+  (anvil-memory-test--with-env
+    (anvil-memory-add "feedback_desc" 'feedback "body"
+                      :description "説明 one")
+    (anvil-memory-add "feedback_no_desc" 'feedback "body")
+    (should (equal "説明 one"
+                   (plist-get (anvil-memory-get "feedback_desc")
+                              :description)))
+    (should (equal "no desc"
+                   (plist-get (anvil-memory-get "feedback_no_desc")
+                              :description)))
+    (should (equal '(:description)
+                   (plist-get (anvil-memory-update
+                               "feedback_desc" :description "two\nlines")
+                              :updated)))
+    (anvil-memory-export-md "feedback_desc")
+    (with-temp-buffer
+      (insert-file-contents (expand-file-name "feedback_desc.md" root))
+      (should (search-forward "\ndescription: two lines\n" nil t)))))
+
+(ert-deftest anvil-memory-test/description-column-added-to-old-db ()
+  "A database made before the description column gains it and keeps its rows."
+  (skip-unless (anvil-memory-test--supported-p 'add))
+  (let ((db (sqlite-open)))
+    (unwind-protect
+        (progn
+          (sqlite-execute
+           db "CREATE TABLE memory_meta (file TEXT PRIMARY KEY, type TEXT)")
+          (sqlite-execute db "INSERT INTO memory_meta VALUES ('a', 'memo')")
+          (should-not (anvil-memory--description-column-p db))
+          (anvil-memory--ensure-description-column db)
+          (anvil-memory--ensure-description-column db)
+          (should (anvil-memory--description-column-p db))
+          (should-not (anvil-memory--stored-description db "a"))
+          (should (equal '(("a" "memo"))
+                         (sqlite-select
+                          db "SELECT file, type FROM memory_meta"))))
+      (sqlite-close db))))
 
 (ert-deftest anvil-memory-test/export-md-refuses-overwrite ()
   "export-md errors when the target already exists unless :overwrite is t."
