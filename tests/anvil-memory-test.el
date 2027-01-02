@@ -2238,6 +2238,26 @@ sentinel does not exist on disk."
       (insert-file-contents (expand-file-name "feedback_desc.md" root))
       (should (search-forward "\ndescription: two lines\n" nil t)))))
 
+(ert-deftest anvil-memory-test/export-md-writes-utf-8 ()
+  "The export is UTF-8 even where the default coding system is not."
+  (skip-unless (and (anvil-memory-test--supported-p 'export-md)
+                    (anvil-memory-test--supported-p 'add)))
+  (anvil-memory-test--with-env
+    (anvil-memory-add "feedback_utf8" 'feedback "解除を試す")
+    (let ((buffer-file-coding-system 'cp932-dos)
+          (default (default-value 'buffer-file-coding-system)))
+      (unwind-protect
+          (progn
+            (setq-default buffer-file-coding-system 'cp932-dos)
+            (anvil-memory-export-md "feedback_utf8"))
+        (setq-default buffer-file-coding-system default)))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally
+       (expand-file-name "feedback_utf8.md" root))
+      (should (search-forward (encode-coding-string "解除を試す\n" 'utf-8)
+                              nil t)))))
+
 (ert-deftest anvil-memory-test/description-column-added-to-old-db ()
   "A database made before the description column gains it and keeps its rows."
   (skip-unless (anvil-memory-test--supported-p 'add))

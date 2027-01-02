@@ -926,8 +926,9 @@ Returns =(:path PATH :written t)=."
          "anvil-memory-export-md: refusing to overwrite (set :overwrite t to allow): %s"
          out))
       (make-directory (file-name-directory out) t)
-      (with-temp-file out
-        (let ((coding-system-for-write 'utf-8))
+      ;; Bound around `with-temp-file', which writes after its body.
+      (let ((coding-system-for-write 'utf-8-unix))
+        (with-temp-file out
           (insert (anvil-memory--render-frontmatter
                    basename type description created))
           (insert body)
