@@ -1,4 +1,5 @@
 ;;; anvil-defs.el --- SQLite index of elisp definitions and references  -*- lexical-binding: t; -*-
+;;; anvil-audit: tools-wrapped-at-registration
 
 ;; Copyright (C) 2025-2026 zawatton
 
@@ -2315,7 +2316,7 @@ MCP Parameters: (none)"
    :read-only t)
 
   (anvil-server-register-tool
-   #'anvil-defs--tool-definition-order
+   (anvil-server-encode-handler #'anvil-defs--tool-definition-order)
    :id "defs-winner"
    :intent '(elisp-read)
    :layer 'core

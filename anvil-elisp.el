@@ -1252,8 +1252,7 @@ isolation matters."
              :duration-sec duration :exit-code exit-code
              :file-results (mapcar #'car items)
              :failed (nreverse failures)
-             :skipped-tests (nreverse skipped-tests)))))
-)
+             :skipped-tests (nreverse skipped-tests))))))
 
 (defun anvil-elisp--ert-run-distilled
     (files &optional load_path root selector timeout_sec full
