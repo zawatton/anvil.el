@@ -77,6 +77,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'anvil-org-body)
 (require 'anvil-server)
 (require 'org)
 (require 'org-id)
@@ -1052,9 +1053,9 @@ Assumes point is in an Org buffer."
 AFTER-URI is an optional org-id:// URI of a sibling to insert after.
 PARENT-END is the end position of the parent's subtree.
 Assumes point is at parent heading.
-If POSITION is \"first\", positions point immediately after the parent's
-meta-data so a heading inserted here becomes the first child;
-combining it with AFTER-URI is a validation error.
+If POSITION is \"first\", positions point right after the parent's own
+body so a heading inserted here becomes the first child and the parent
+keeps its body; combining it with AFTER-URI is a validation error.
 Otherwise: if AFTER-URI is non-nil, positions after that sibling;
 if nil, positions at end of parent's subtree.
 Throws validation error if AFTER-URI is invalid or sibling not found."
@@ -1070,7 +1071,7 @@ Throws validation error if AFTER-URI is invalid or sibling not found."
     (anvil-org--tool-validation-error
      "position=\"first\" is mutually exclusive with after_uri"))
   (if (equal position "first")
-      (progn (org-back-to-heading t) (org-end-of-meta-data t))
+      (goto-char (cdr (anvil-org-body-bounds)))
   (if (and after-uri (not (string-empty-p after-uri)))
       (progn
         ;; Parse afterUri to get the ID
@@ -1164,35 +1165,37 @@ BODY-CONTENT is the current body content string.
 REPLACE-ALL if non-nil, replace all occurrences.
 BODY-BEGIN is the buffer position where body starts.
 BODY-END is the buffer position where body ends."
-  (let ((new-body-content
-         (cond
-          ;; Special case: empty oldBody with empty body
-          ((and (string= old-body "")
-                (string-match-p "\\`[[:space:]]*\\'" body-content))
-           new-body)
-          ;; Normal replacement with replaceAll
-          (replace-all
-           (replace-regexp-in-string
-            (regexp-quote old-body) new-body body-content
-            t t))
-          ;; Normal single replacement
-          (t
-           (let ((pos
-                  (string-match
-                   (regexp-quote old-body) body-content)))
-             (if pos
-                 (concat
-                  (substring body-content 0 pos)
-                  new-body
-                  (substring body-content (+ pos (length old-body))))
-               body-content))))))
+  (let* ((case-fold-search nil)
+         (new-body-content
+          (cond
+           ;; Special case: empty oldBody with empty body
+           ((and (string= old-body "")
+                 (string-match-p "\\`[[:space:]]*\\'" body-content))
+            new-body)
+           ;; Normal replacement with replaceAll
+           (replace-all
+            (replace-regexp-in-string
+             (regexp-quote old-body) new-body body-content
+             t t))
+           ;; Normal single replacement
+           (t
+            (let ((pos
+                   (string-match
+                    (regexp-quote old-body) body-content)))
+              (if pos
+                  (concat
+                   (substring body-content 0 pos)
+                   new-body
+                   (substring body-content (+ pos (length old-body))))
+                body-content))))))
 
     ;; Replace the body content
-    (if (< body-begin body-end)
-        (delete-region body-begin body-end)
-      ;; Empty body - ensure we're at the right position
-      (goto-char body-begin))
-    (insert new-body-content)))
+    (goto-char body-begin)
+    (delete-region body-begin body-end)
+    (insert new-body-content)
+    ;; OLD-BODY may have held the newline before the next heading
+    (unless (or (bolp) (eobp))
+      (insert "\n"))))
 
 ;; Tool handlers
 
@@ -1649,7 +1652,7 @@ MCP Parameters:
 
       (org-edit-headline new_title))))
 
-;; PHASE-C-IDE-SPLIT-CANDIDATE: narrows body + org-end-of-meta-data + buffer mutation
+;; PHASE-C-IDE-SPLIT-CANDIDATE: finds body bounds + buffer mutation
 (defun anvil-org--tool-edit-body
     (resource_uri old_body new_body &optional replace_all)
   "Edit body content of an Org node using partial string replacement.
@@ -1697,72 +1700,47 @@ MCP Parameters:
                 (anvil-org--validate-body-no-headlines
                  new_body (org-current-level))
 
-                ;; Skip past headline and properties
-                (org-end-of-meta-data t)
-
                 ;; Get body boundaries
-                (let ((body-begin (point))
-                      (body-end nil)
-                      (body-content nil)
-                      (occurrence-count 0))
-
-                  ;; Find end of body (before next headline or end of subtree)
-                  (save-excursion
-                    (if (org-goto-first-child)
-                        ;; Has children - body ends before first child
-                        (setq body-end (point))
-                      ;; No children - body extends to end of subtree
-                      (org-end-of-subtree t)
-                      (setq body-end (point))))
-
-                  ;; Extract body content
-                  (setq body-content
+                (let* ((bounds (anvil-org-body-bounds))
+                       (body-begin (car bounds))
+                       (body-end (cdr bounds))
+                       (body-content
                         (buffer-substring-no-properties body-begin body-end))
+                       (occurrence-count 0))
 
-                  ;; Trim leading newline if present
-                  ;; (`org-end-of-meta-data' includes it)
-                  (when (and (> (length body-content) 0)
-                             (= (aref body-content 0) ?\n))
-                    (setq body-content (substring body-content 1))
-                    (setq body-begin (1+ body-begin)))
-
-                  ;; Check if body is empty
-                  (when (string-match-p "\\`[[:space:]]*\\'" body-content)
-                    ;; Empty oldBody + empty body -> add content
-                    (if (string= old_body "")
-                        ;; Treat as single replacement
-                        (setq occurrence-count 1)
-                      (anvil-org--tool-validation-error
-                       "Node has no body content")))
-
-                  ;; Count occurrences (unless already handled above)
-                  (unless (= occurrence-count 1)
-                    ;; Empty oldBody with non-empty body is an error
-                    (if (and (string= old_body "")
-                             (not
-                              (string-match-p
-                               "\\`[[:space:]]*\\'" body-content)))
-                        (anvil-org--tool-validation-error
-                         "Cannot use empty old_body with non-empty body")
-                      ;; Normal occurrence counting
-                      (let ((case-fold-search nil)
-                            (search-pos 0))
-                        (while (string-match
-                                (regexp-quote old_body) body-content
-                                search-pos)
-                          (setq occurrence-count (1+ occurrence-count))
-                          (setq search-pos (match-end 0))))))
-
-                  ;; Validate occurrences
                   (cond
-                   ((= occurrence-count 0)
+                   ;; Empty body - only an empty oldBody adds content
+                   ((= body-begin body-end)
+                    (unless (string= old_body "")
+                      (anvil-org--tool-validation-error
+                       "Node has no body content"))
+                    (setq new_body (anvil-org-body-open body-end new_body)
+                          body-begin (point)
+                          body-end (point)))
+                   ;; Empty oldBody with non-empty body is an error
+                   ((string= old_body "")
                     (anvil-org--tool-validation-error
-                     "Body text not found: %s"
-                     old_body))
-                   ((and (> occurrence-count 1) (not replace_all))
-                    (anvil-org--tool-validation-error
-                     (concat "Text appears %d times (use replace_all)")
-                     occurrence-count)))
+                     "Cannot use empty old_body with non-empty body"))
+                   (t
+                    ;; Count occurrences
+                    (let ((case-fold-search nil)
+                          (search-pos 0))
+                      (while (string-match
+                              (regexp-quote old_body) body-content
+                              search-pos)
+                        (setq occurrence-count (1+ occurrence-count))
+                        (setq search-pos (match-end 0))))
+
+                    ;; Validate occurrences
+                    (cond
+                     ((= occurrence-count 0)
+                      (anvil-org--tool-validation-error
+                       "Body text not found: %s"
+                       old_body))
+                     ((and (> occurrence-count 1) (not replace_all))
+                      (anvil-org--tool-validation-error
+                       (concat "Text appears %d times (use replace_all)")
+                       occurrence-count)))))
 
                   ;; Perform replacement
                   (anvil-org--replace-body-content

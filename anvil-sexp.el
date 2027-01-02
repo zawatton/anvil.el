@@ -624,6 +624,7 @@ will refine via the Doc 11 index."
        (let* ((forms (anvil-sexp--read-current-buffer))
               (regex (concat "\\_<" (regexp-quote sym-name) "\\_>"))
               (defun-name-positions (make-hash-table :test 'eql))
+              (case-fold-search nil)
               (hits nil))
          ;; Pass 1: mark defun-name positions via the sexp metadata.
          ;; Restricted to function-like forms — variable-binding forms
@@ -791,7 +792,9 @@ Strings and quoted forms are included."
     (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
     (with-syntax-table emacs-lisp-mode-syntax-table
       (setq-local parse-sexp-ignore-comments t)
-      (let ((re (format "\\_<%s\\_>" (regexp-quote old-name))) hits)
+      (let ((re (format "\\_<%s\\_>" (regexp-quote old-name)))
+            (case-fold-search nil)
+            hits)
         (goto-char (point-min))
         (while (re-search-forward re nil t)
           (let ((start (match-beginning 0)) (end (match-end 0)))
@@ -1322,6 +1325,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
   (let* ((line (and (string-match "\\`\\(.+\\)@\\([0-9]+\\)\\'" name)
                     (string-to-number (match-string 2 name))))
          (name (if line (match-string 1 name) name))
+         (case-fold-search nil)
          (re (format "[`',]*\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|ert-deftest\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\)\\_>" (regexp-quote name))) found)
     (goto-char (point-min))
     (while (re-search-forward re nil t)
@@ -1359,6 +1363,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
                                            '(".git" "target" "node_modules"))))))
         (with-temp-buffer
           (insert-file-contents f)
+          (setq-local case-fold-search nil)
           (when (with-syntax-table emacs-lisp-mode-syntax-table
                   (and (re-search-forward re nil t)
                        ;; Several definitions in one file are that file's answer.
@@ -1430,7 +1435,8 @@ GNU style puts the return type on its own lines above the name."
   (require 'cc-mode)
   (c-mode)
   (goto-char (point-min))
-  (let ((regexp (concat "\\_<" (regexp-quote name) "\\_>")))
+  (let ((regexp (concat "\\_<" (regexp-quote name) "\\_>"))
+        (case-fold-search nil))
     (catch 'found
       (while (re-search-forward regexp nil t)
         (let ((start (match-beginning 0)) (finish-name (match-end 0)))
@@ -1504,7 +1510,8 @@ MCP Parameters:
   (with-temp-buffer
     (insert-file-contents file)
     (with-syntax-table emacs-lisp-mode-syntax-table
-      (let ((re (format "\\_<%s\\_>" (regexp-quote name))) (indent-tabs-mode nil) lines)
+      (let ((re (format "\\_<%s\\_>" (regexp-quote name))) (indent-tabs-mode nil)
+            (case-fold-search nil) lines)
         (while (re-search-forward re nil t)
           (let* ((at (match-beginning 0)) (bol (line-beginning-position))
                  (text (string-trim (buffer-substring-no-properties bol (line-end-position)))))
@@ -1551,8 +1558,8 @@ MCP Parameters:
   (let* ((max-chars (max 180 (min 1990 (if (stringp max-chars) (string-to-number max-chars) (or max-chars 1800)))))
          (files (if (file-directory-p file)
                     (directory-files-recursively file "\\.el\\'" nil
-                     (lambda (d) (not (member (file-name-nondirectory d)
-                                              '(".git" "target" "node_modules")))))
+                                                 (lambda (d) (not (member (file-name-nondirectory d)
+                                                                          '(".git" "target" "node_modules")))))
                   (list file)))
          (re (format "\\((\\(?:\\(?:cl-\\)?def\\(?:un\\|macro\\|subst\\)\\|ert-deftest\\|defconst\\|defvar\\(?:-local\\)?\\|defcustom\\|\\(?:defalias\\|fset\\) '\\) *%s\\_>\\)"
                      (regexp-quote name)))
@@ -1562,6 +1569,7 @@ MCP Parameters:
         (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents path))
         (with-syntax-table emacs-lisp-mode-syntax-table
           (setq-local parse-sexp-ignore-comments t)
+          (setq-local case-fold-search nil)
           (goto-char (point-min))
           (while (re-search-forward re nil t)
             (let ((start (match-beginning 1)))
@@ -1615,7 +1623,7 @@ MCP Parameters:
         (when (> omitted 0)
           (let ((suffix (format "... omitted=%d\n" omitted)))
             (setq out (concat (substring out 0 (min (length out)
-                                                     (- max-chars (length suffix))))
+                                                    (- max-chars (length suffix))))
                               suffix))))
         out))))
 (defun anvil-sexp--nested-form-label (start)
