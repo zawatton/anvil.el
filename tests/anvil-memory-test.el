@@ -33,7 +33,9 @@
 (defun anvil-memory-test--write (path content &optional mtime)
   "Write CONTENT to PATH; optionally set the file mtime (unix epoch)."
   (make-directory (file-name-directory path) t)
-  (with-temp-file path (insert content))
+  ;; Memory files are UTF-8, whatever the default of this system is.
+  (let ((coding-system-for-write 'utf-8-unix))
+    (with-temp-file path (insert content)))
   (when mtime
     (set-file-times path (seconds-to-time mtime))))
 
@@ -1294,6 +1296,14 @@ forwarded keyword args so tests can assert call counts / contents."
         (anvil-memory-mdl-distill (list src)))
       (let ((after (nth 5 (file-attributes src))))
         (should (equal before after))))))
+
+(ert-deftest anvil-memory-test/split-paths-keeps-drive-letters ()
+  "A drive colon belongs to its path; the others separate."
+  (dolist (c '(("" . nil)
+               ("/a:/b" . ("/a" "/b"))
+               ("c:/a b:D:/c" . ("c:/a b" "D:/c"))
+               ("c:\\a:/b:c:/d" . ("c:\\a" "/b" "c:/d"))))
+    (should (equal (cdr c) (anvil-memory--split-paths (car c))))))
 
 (ert-deftest anvil-memory-test/mdl-distill-mcp-tool-roundtrip ()
   "MCP `memory-mdl-distill' accepts a colon-separated files string."

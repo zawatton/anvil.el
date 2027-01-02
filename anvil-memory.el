@@ -2788,6 +2788,20 @@ score descending.  Result plist keys:
         ((symbolp v) v)
         (t nil)))
 
+(defun anvil-memory--split-paths (text)
+  "Split the colon-separated absolute paths in TEXT.
+The colon of a Windows drive, as in `c:/dir', does not separate."
+  (let ((parts (split-string text ":" t))
+        (paths nil))
+    (while parts
+      (let ((part (pop parts)))
+        (when (and parts
+                   (string-match-p "\\`[A-Za-z]\\'" part)
+                   (string-match-p "\\`[/\\\\]" (car parts)))
+          (setq part (concat part ":" (pop parts))))
+        (push part paths)))
+    (nreverse paths)))
+
 (defun anvil-memory--tool-scan (&optional roots)
   "Scan ROOTS (or the auto-detected ~/.claude/projects/*/memory list).
 
@@ -2800,7 +2814,7 @@ Returns (:count N :roots DIRS)."
    (let* ((roots* (cond ((null roots) nil)
                         ((listp roots) roots)
                         ((and (stringp roots) (string-empty-p roots)) nil)
-                        ((stringp roots) (split-string roots ":" t))
+                        ((stringp roots) (anvil-memory--split-paths roots))
                         (t nil)))
           (resolved (or roots* (anvil-memory--effective-roots)))
           (n (anvil-memory-scan roots*)))
@@ -2819,7 +2833,7 @@ Returns (:pruned N :roots DIRS-OR-ALL)."
    (let* ((roots* (cond ((null roots) nil)
                         ((listp roots) roots)
                         ((and (stringp roots) (string-empty-p roots)) nil)
-                        ((stringp roots) (split-string roots ":" t))
+                        ((stringp roots) (anvil-memory--split-paths roots))
                         (t nil)))
           (n (anvil-memory-prune roots*)))
      (list :pruned n :roots (or roots* 'all)))))
@@ -3127,7 +3141,7 @@ memory-pruner skill / a human reviewer) decide adoption."
    (let* ((paths (cond ((null files) nil)
                        ((listp files) files)
                        ((and (stringp files) (string-empty-p files)) nil)
-                       ((stringp files) (split-string files ":" t))
+                       ((stringp files) (anvil-memory--split-paths files))
                        (t nil)))
           (prov (cond ((null provider) nil)
                       ((and (stringp provider) (string-empty-p provider)) nil)
