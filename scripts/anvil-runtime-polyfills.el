@@ -418,6 +418,28 @@ filesystem primitive is available."
         hit)))))
 
 
+;; --- time polyfills -----------------------------------------------
+
+;; The vendored calendar/time-date.el defines `seconds-to-time' through
+;; the C primitive `time-convert', which this runtime does not have, so
+;; loading it does not help.
+(unless (fboundp 'seconds-to-time)
+  (defun seconds-to-time (seconds)
+    "Polyfill: convert the number SECONDS to a (HIGH LOW USEC PSEC) list.
+Nil means the current time; a time list is returned as it is."
+    (cond
+     ((null seconds) (current-time))
+     ((consp seconds) seconds)
+     (t
+      (let* ((whole (floor seconds))
+             (micro (* (- seconds whole) 1000000))
+             (usec (floor micro)))
+        (list (floor whole 65536)
+              (mod whole 65536)
+              usec
+              (floor (* (- micro usec) 1000000))))))))
+
+
 ;; --- sqlite FFI wire-up via emacs-sqlite-ffi + vendor sqlite.el ------
 
 ;; Standalone NeLisp ships:
