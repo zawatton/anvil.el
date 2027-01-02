@@ -131,6 +131,37 @@ whose last line ends immediately before FORM-START's line."
           (setq cookie-top (point)))
         cookie-top))))
 
+(defvar-local anvil-sexp--file-coding 'utf-8-unix
+  "Coding system that writes this buffer back without other changes.
+Set by `anvil-sexp--insert-file'.")
+;; `emacs-lisp-mode' and `c-mode' clear ordinary local variables.
+(put 'anvil-sexp--file-coding 'permanent-local t)
+
+(defun anvil-sexp--insert-file (file)
+  "Insert FILE as UTF-8 into this empty buffer, with plain line ends.
+Every reader and writer here uses it, so that positions found by one
+fit the text of another.  Only a file whose lines all end in CRLF loses
+its carriage returns; `anvil-sexp--file-coding' puts them back."
+  (let ((coding-system-for-read 'utf-8-unix))
+    (insert-file-contents file))
+  (setq anvil-sexp--file-coding 'utf-8-unix)
+  (save-excursion
+    (goto-char (point-min))
+    (when (and (search-forward "\r\n" nil t)
+               (progn (goto-char (point-min))
+                      (not (re-search-forward "\\(?:\\`\\|[^\r]\\)\n" nil t))))
+      (goto-char (point-min))
+      (while (search-forward "\r\n" nil t)
+        (replace-match "\n" t t))
+      (setq anvil-sexp--file-coding 'utf-8-dos)))
+  (goto-char (point-min)))
+
+(defun anvil-sexp--fit-line-ends (text)
+  "Return TEXT without carriage returns that writing would add again."
+  (if (eq anvil-sexp--file-coding 'utf-8-dos)
+      (replace-regexp-in-string "\r\n" "\n" text t t)
+    text))
+
 (defun anvil-sexp--read-current-buffer ()
   "Return list of top-level form plists for the current buffer.
 Each element is (:sexp SEXP :start POS :end POS :kind SYMBOL
@@ -163,7 +194,7 @@ points at the opening paren itself."
   "Return list of top-level form plists for PATH."
   (anvil-sexp--with-elisp-syntax
    (lambda ()
-     (insert-file-contents path)
+     (anvil-sexp--insert-file path)
      (anvil-sexp--read-current-buffer))))
 
 (defun anvil-sexp--find-form-by-name (path name &optional kind)
@@ -185,7 +216,7 @@ KIND may be a single symbol, a string, or a list of symbols
 (defun anvil-sexp--file-substring (path beg end)
   "Return the byte-for-byte substring of PATH between BEG and END (1-based)."
   (with-temp-buffer
-    (insert-file-contents path)
+    (anvil-sexp--insert-file path)
     (buffer-substring-no-properties beg end)))
 
 
@@ -253,13 +284,15 @@ ops on the same file overlap."
                              (> (car (plist-get a :range))
                                 (car (plist-get b :range)))))))
          (with-temp-buffer
-           (insert-file-contents file)
+           (anvil-sexp--insert-file file)
            (dolist (op sorted)
              (let ((r (plist-get op :range)))
                (delete-region (car r) (cdr r))
                (goto-char (car r))
-               (insert (plist-get op :replacement))))
-           (write-region (point-min) (point-max) file nil 'silent))))
+               (insert (anvil-sexp--fit-line-ends
+                        (plist-get op :replacement)))))
+           (let ((coding-system-for-write anvil-sexp--file-coding))
+             (write-region (point-min) (point-max) file nil 'silent)))))
      by-file)
     (append plan (list :applied-at (format-time-string "%FT%T%z")))))
 
@@ -475,7 +508,7 @@ POINT lies outside any sexp."
                     (t (error "point must be an integer, got %S" point)))))
      (anvil-sexp--with-elisp-syntax
       (lambda ()
-        (insert-file-contents file)
+        (anvil-sexp--insert-file file)
         (let ((bounds (anvil-sexp--sexp-bounds-at pos)))
           (unless bounds
             (error "anvil-sexp-wrap-form: no sexp at point %d" pos))
@@ -620,7 +653,7 @@ will refine via the Doc 11 index."
         (target-sym (if (symbolp name) name (intern name))))
     (anvil-sexp--with-elisp-syntax
      (lambda ()
-       (insert-file-contents file)
+       (anvil-sexp--insert-file file)
        (let* ((forms (anvil-sexp--read-current-buffer))
               (regex (concat "\\_<" (regexp-quote sym-name) "\\_>"))
               (defun-name-positions (make-hash-table :test 'eql))
@@ -789,7 +822,7 @@ SCOPE may be:
   "Return whole-symbol hits for OLD-NAME in FILE outside comments.
 Strings and quoted forms are included."
   (with-temp-buffer
-    (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
+    (anvil-sexp--insert-file file)
     (with-syntax-table emacs-lisp-mode-syntax-table
       (setq-local parse-sexp-ignore-comments t)
       (let ((re (format "\\_<%s\\_>" (regexp-quote old-name)))
@@ -987,7 +1020,7 @@ count that hides the misses."
       (let ((emitted 0))
         (anvil-sexp--with-elisp-syntax
          (lambda ()
-           (insert-file-contents file)
+           (anvil-sexp--insert-file file)
            (dolist (h (anvil-sexp--scan-symbol-refs file fn-name-str))
              (when (eq (plist-get h :kind) 'call)
                (let* ((tok-start (plist-get h :start))
@@ -1346,7 +1379,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
 (defmacro anvil-sexp--with-nested-file (file &rest body)
   (declare (indent 1))
   `(with-temp-buffer
-     (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents ,file))
+     (anvil-sexp--insert-file ,file)
      (with-syntax-table emacs-lisp-mode-syntax-table
        (setq-local parse-sexp-ignore-comments t)
        ,@body)))
@@ -1362,7 +1395,7 @@ NAME@LINE chooses the definition that starts on LINE among several."
                   (lambda (d) (not (member (file-name-nondirectory d)
                                            '(".git" "target" "node_modules"))))))
         (with-temp-buffer
-          (insert-file-contents f)
+          (anvil-sexp--insert-file f)
           (setq-local case-fold-search nil)
           (when (with-syntax-table emacs-lisp-mode-syntax-table
                   (and (re-search-forward re nil t)
@@ -1472,8 +1505,7 @@ MCP Parameters:
           (result
            (if c-file
                (with-temp-buffer
-                 (let ((coding-system-for-read 'utf-8-unix))
-                   (insert-file-contents file))
+                 (anvil-sexp--insert-file file)
                  (let ((b (anvil-sexp--nested-c-bounds name)))
                    (unless b (error "No definition of %s in this file" name))
                    (list (buffer-substring-no-properties (car b) (cdr b))
@@ -1508,7 +1540,7 @@ MCP Parameters:
 (defun anvil-sexp--nested-callers-in (file name)
   "Lines `FILE:LINE OWNER: TEXT' of the uses of NAME in FILE."
   (with-temp-buffer
-    (insert-file-contents file)
+    (anvil-sexp--insert-file file)
     (with-syntax-table emacs-lisp-mode-syntax-table
       (let ((re (format "\\_<%s\\_>" (regexp-quote name))) (indent-tabs-mode nil)
             (case-fold-search nil) lines)
@@ -1566,7 +1598,7 @@ MCP Parameters:
          rows first-body (all-equal t))
     (dolist (path files)
       (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents path))
+        (anvil-sexp--insert-file path)
         (with-syntax-table emacs-lisp-mode-syntax-table
           (setq-local parse-sexp-ignore-comments t)
           (setq-local case-fold-search nil)
@@ -1641,7 +1673,7 @@ MCP Parameters:
   "Return (LINE COLUMN) if FILE has unmatched Lisp delimiters, else nil."
   (with-temp-buffer
     (emacs-lisp-mode)
-    (insert-file-contents file)
+    (anvil-sexp--insert-file file)
     (condition-case nil
         (progn (check-parens) nil)
       (error (list (line-number-at-pos) (1+ (current-column)))))))
@@ -1728,10 +1760,10 @@ MCP Parameters:
           (let* ((b (anvil-sexp--nested-bounds name))
 		 (line (line-number-at-pos (car b)))
 		 (old (count-lines (car b) (cdr b)))
-		 (coding-system-for-write 'utf-8-unix))
+		 (coding-system-for-write anvil-sexp--file-coding))
             (goto-char (car b))
             (delete-region (car b) (cdr b))
-            (insert (string-trim new_form))
+            (insert (anvil-sexp--fit-line-ends (string-trim new_form)))
             (when reindent
               (let ((end (point)))
 		(emacs-lisp-mode)

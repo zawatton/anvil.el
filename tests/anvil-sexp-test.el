@@ -1181,6 +1181,49 @@ window."
                               (insert-file-contents f)
                               (buffer-string)))))))
 
+(defun anvil-sexp-test--edit-bytes (bytes function)
+  "Write BYTES to a new .el file, call FUNCTION with it, return its bytes."
+  (let ((file (make-temp-file "anvil-eol-" nil ".el")))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'no-conversion))
+            (write-region bytes nil file nil 'silent))
+          (funcall function file)
+          (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (insert-file-contents-literally file)
+            (buffer-string)))
+      (delete-file file))))
+
+(ert-deftest anvil-sexp-test-edits-keep-line-ends-and-utf-8 ()
+  "Edits change only their own text in LF, CRLF and mixed files."
+  (let ((source ";; \u85e4\u6fa4\n(defun old-a ()\n  1)\n(defun b () (old-a))\n"))
+    (dolist (variant (list #'identity
+                           (lambda (text) (string-replace "\n" "\r\n" text))
+                           (lambda (text)
+                             (replace-regexp-in-string "\\`\\(.*\\)\n" "\\1\r\n" text))))
+      (let ((bytes (lambda (text)
+                     (encode-coding-string (funcall variant text) 'utf-8-unix))))
+        (dolist (tool (list (lambda (file)
+                              (anvil-sexp--tool-rename-across-files
+                               "old-a" "new-name" file nil "t"))
+                            (lambda (file)
+                              (anvil-sexp--tool-rename-symbol
+                               "old-a" "new-name" nil file "t"))))
+          (should (equal (anvil-sexp-test--edit-bytes (funcall bytes source) tool)
+                         (funcall bytes (string-replace "old-a" "new-name" source)))))
+        (should (equal (anvil-sexp-test--edit-bytes
+                        (funcall bytes source)
+                        (lambda (file)
+                          (anvil-sexp--tool-nested-replace file "b" "(defun b () 2)")))
+                       (funcall bytes (string-replace "(old-a))" "2)" source))))))
+    ;; New text follows the file, whichever line ends it came with.
+    (dolist (form '("(defun b ()\n  2)" "(defun b ()\r\n  2)"))
+      (should (equal (anvil-sexp-test--edit-bytes
+                      "(defun b () 1)\r\n"
+                      (lambda (file) (anvil-sexp--tool-nested-replace file "b" form)))
+                     "(defun b ()\r\n  2)\r\n")))))
+
 (ert-deftest anvil-sexp-test-rename-across-files-dry-run-strings-and-excludes ()
   "Preview and apply whole-symbol renames in code, strings and tests."
   (let* ((dir (make-temp-file "anvil-rename-all-" t))
